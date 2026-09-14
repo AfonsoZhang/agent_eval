@@ -1,0 +1,15 @@
+"""Reproducible experiment manifests."""
+
+from .manifest import (
+    ExperimentManifest, build_manifest, load_manifest, save_manifest,
+    validate_resume_manifest,
+)
+from .statistics import benjamini_hochberg, paired_bootstrap_delta, wilson_interval
+from .storage import atomic_write_json, append_jsonl, load_jsonl, rewrite_jsonl
+
+__all__ = [
+    "ExperimentManifest", "build_manifest", "load_manifest", "save_manifest",
+    "validate_resume_manifest",
+    "benjamini_hochberg", "paired_bootstrap_delta", "wilson_interval",
+    "atomic_write_json", "append_jsonl", "load_jsonl", "rewrite_jsonl",
+]
