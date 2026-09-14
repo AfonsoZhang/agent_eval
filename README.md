@@ -132,6 +132,74 @@ export DEEPSEEK_API_KEY=...
 
 ---
 
+## Coverage-guided 自适应评测
+
+固定比例跑批之外，系统支持根据前一批 case 的新增覆盖反馈，自适应选择下一批
+用户剧本。每个 wave 内并发运行，wave 之间更新 planner：
+
+```bash
+dial-agent-eval batch \
+  --task live_upgrade \
+  --total 100 \
+  --strategy coverage-ucb \
+  --batch-size 4 \
+  --concurrency 4 \
+  --coverage-target 0.95 \
+  --patience 5 \
+  --label coverage_ucb_seed_1
+```
+
+- `--coverage-target`：声明覆盖率达到该值后提前结束，即候选剧本配置声称的
+  目标已被选到。它不代表对话中真实走到了这些流程。
+- `--patience`：连续多少个 wave 没有新增实测（observed）证据后结束；`0`
+  表示禁用。声明覆盖增长不会重置该计数。
+- `--batch-size`：一个反馈 wave 的 case 数；默认等于并发数。
+- `--strategy static`：保持原有 uniform / sampling.yaml 静态分配行为。
+
+每个 case 除 trace 和评分结果外，还会生成 `.coverage.json`。run 目录包含：
+
+```text
+traces/<run_id>/
+├── manifest.json              # 模型、预算、代码与任务制品指纹
+├── planner_events.jsonl       # 选择原因、新增覆盖、收益与停止原因
+├── coverage.json              # 整批累计 coverage 快照
+├── <case>.jsonl
+├── <case>.result.json
+└── <case>.coverage.json
+```
+
+Coverage 证据分为两类：
+
+- `observed`：从实际 trace 或 rubric trigger 中确定性提取，例如状态机节点、
+  状态转移和已注入 probe。
+- `declared`：v2 场景剧本通过 `covers_flow_nodes` 声明的目标路径。由于 v2 trace
+  目前不输出逐轮 flow node，声明覆盖不会伪装成运行时观测覆盖。
+
+### 中断恢复
+
+```bash
+dial-agent-eval batch \
+  --task live_upgrade \
+  --total 100 \
+  --strategy coverage-ucb \
+  --label coverage_ucb_seed_1 \
+  --resume
+```
+
+每个 wave 在调用模型前写入 `wave_planned` 预写记录。恢复时复用已经完整落盘的
+case，只补跑缺失 case。模型、预算、任务配置、rubric、persona 或运行时代码指纹
+发生变化时，恢复会被拒绝；并发数、wave 大小和早停阈值可以调整。
+
+> 当前 `coverage-ucb` 不与 `--dimensions` 或 sampling noise overlay 混用。
+
+### 实验统计口径
+
+`claw_eval.experiment` 提供 Wilson 通过率区间、固定 seed 的配对 bootstrap 差值
+区间和 Benjamini–Hochberg 多重检验校正。报告中的固定分差阈值只能称为工程变化
+阈值，不能单独解释为统计显著性。
+
+---
+
 ## 代码组织
 
 ```
@@ -144,6 +212,9 @@ src/claw_eval/               # Python 业务逻辑
 ├── graders/                 # 8 matcher + LLM Judge + scoring
 ├── rubric/                  # rubric 抽取 + 人审 gate
 ├── report/                  # 报告生成 + 聚合 + 流程图 + 改进建议 + 回归
+├── coverage/                # coverage catalog / 提取 / 累计 / 落盘
+├── planners/                # 静态与 coverage-UCB planner、早停和恢复
+├── experiment/              # manifest、代码/制品指纹与统计工具
 ├── task_gen/                # flow/variables/grader 生成器 + 版本管理
 ├── persona_factory.py       # 5 维度独立采样
 ├── db/                      # SQLite 索引
