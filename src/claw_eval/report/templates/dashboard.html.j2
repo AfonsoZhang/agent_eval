@@ -67,7 +67,9 @@
       </div>
       <div class="stat">
         <div class="stat-num {% if summary.pass_rate >= 0.75 %}score-good{% else %}score-bad{% endif %}">{{ '%.1f' % (summary.pass_rate * 100) }}%</div>
-        <div class="stat-label">通过率</div>
+        <div class="stat-label">通过率{% if summary.pass_rate_ci %}<br>
+          95% CI {{ '%.1f%%' % (summary.pass_rate_ci[0] * 100) }}–{{ '%.1f%%' % (summary.pass_rate_ci[1] * 100) }}
+        {% endif %}</div>
       </div>
       <div class="stat">
         <div class="stat-num dim-comp-text">{{ '%.2f' % summary.avg_completion }}</div>

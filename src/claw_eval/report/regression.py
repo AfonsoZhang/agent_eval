@@ -50,6 +50,8 @@ class RegressionReport:
     new_total: int
     old_pass_rate: float
     new_pass_rate: float
+    old_pass_rate_ci: tuple[float, float] | None
+    new_pass_rate_ci: tuple[float, float] | None
     old_score_avg: float
     new_score_avg: float
     by_dimension: list[tuple[str, float, float, float]] = field(default_factory=list)
@@ -87,6 +89,8 @@ def compute_regression(old_results: list[GradingResult],
         old_total=len(old), new_total=len(new),
         old_pass_rate=old_sum.pass_rate,
         new_pass_rate=new_sum.pass_rate,
+        old_pass_rate_ci=old_sum.pass_rate_ci,
+        new_pass_rate_ci=new_sum.pass_rate_ci,
         old_score_avg=(sum(r.task_score for r in old) / len(old)) if old else 0.0,
         new_score_avg=(sum(r.task_score for r in new) / len(new)) if new else 0.0,
         threshold=threshold,
@@ -172,6 +176,12 @@ def format_regression_terminal(rep: RegressionReport) -> str:
              f"{rep.old_pass_rate * 100:>3.0f}% → "
              f"{rep.new_pass_rate * 100:>3.0f}%    "
              f"{_arrow(rep.new_pass_rate - rep.old_pass_rate, rep.threshold)}")
+    if rep.old_pass_rate_ci and rep.new_pass_rate_ci:
+        old_lo, old_hi = rep.old_pass_rate_ci
+        new_lo, new_hi = rep.new_pass_rate_ci
+        L.append("  通过率 95% CI    "
+                 f"[{old_lo * 100:.1f}%, {old_hi * 100:.1f}%] → "
+                 f"[{new_lo * 100:.1f}%, {new_hi * 100:.1f}%]")
 
     L.append("\n按维度:")
     for dim, ov, nv, dlt in rep.by_dimension:

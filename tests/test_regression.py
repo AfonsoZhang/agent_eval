@@ -105,6 +105,8 @@ def test_compute_basic_improvement():
 
     assert rep.task_id == "t"
     assert rep.old_total == 2 and rep.new_total == 2
+    assert rep.old_pass_rate_ci is not None
+    assert rep.new_pass_rate_ci is not None
     # 平均分应改善
     assert rep.new_score_avg > rep.old_score_avg
 
@@ -204,6 +206,7 @@ def test_terminal_output_includes_overview_and_arrows():
     assert "回归对比" in text
     assert "v1" in text and "v2" in text
     assert "总览" in text
+    assert "95% CI" in text
     assert "按 Rubric" in text
     assert "flow.x" in text
     assert "↑" in text                    # 应有上升箭头
@@ -222,6 +225,7 @@ def test_save_and_reload(tmp_path: Path):
 
     data = json.loads(p.read_text(encoding="utf-8"))
     assert data["task_id"] == "t"
+    assert data["old_pass_rate_ci"] is not None
     assert data["n_improvements"] >= 1
     # by_rubric 是 list of dict
     assert any(r["rubric_id"] == "flow.x" for r in data["by_rubric"])

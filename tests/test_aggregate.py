@@ -33,6 +33,7 @@ def test_aggregate_empty():
     assert s.total_runs == 0
     assert s.pass_count == 0
     assert s.pass_rate == 0.0
+    assert s.pass_rate_ci is None
 
 
 def test_aggregate_totals_and_avgs():
@@ -45,6 +46,8 @@ def test_aggregate_totals_and_avgs():
     assert s.total_runs == 2
     assert s.pass_count == 1
     assert s.pass_rate == 0.5
+    assert s.pass_rate_ci is not None
+    assert s.pass_rate_ci[0] < s.pass_rate < s.pass_rate_ci[1]
     assert s.avg_completion == 0.9     # (1.0 + 0.8) / 2
     assert s.avg_robustness == 0.25
     assert s.avg_safety == 1.0

@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from ..graders.scoring import PASS_THRESHOLD
+from ..experiment.statistics import wilson_interval
 from ..models.trace import GradingResult
 
 
@@ -18,6 +19,7 @@ class AggregateSummary:
     total_runs: int = 0
     pass_count: int = 0
     pass_rate: float = 0.0
+    pass_rate_ci: tuple[float, float] | None = None
     avg_completion: float = 0.0
     avg_robustness: float = 0.0
     avg_safety: float = 0.0
@@ -53,6 +55,8 @@ def aggregate(results: list[GradingResult]) -> AggregateSummary:
         r.passed = r.task_score >= PASS_THRESHOLD
     s.pass_count = sum(1 for r in results if r.passed)
     s.pass_rate = _round(s.pass_count / s.total_runs)
+    lo, hi = wilson_interval(s.pass_count, s.total_runs)
+    s.pass_rate_ci = (_round(lo), _round(hi))
     s.avg_completion = _round(sum(r.dimension_scores.completion for r in results) / s.total_runs)
     s.avg_robustness = _round(sum(r.dimension_scores.robustness for r in results) / s.total_runs)
     s.avg_safety = _round(sum(r.dimension_scores.safety for r in results) / s.total_runs)
