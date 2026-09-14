@@ -8,6 +8,7 @@ import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
+from typing import Literal
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException
 from pydantic import BaseModel, Field
@@ -43,6 +44,9 @@ class TestInfo(BaseModel):
     n_results: int = 0
     pass_rate: float | None = None
     task_score_avg: float | None = None
+    observed_coverage: float | None = None
+    declared_coverage: float | None = None
+    overall_coverage: float | None = None
     milestones: dict[str, bool] = {}     # m1..m4 for test progress
 
 
@@ -54,6 +58,10 @@ class NewTestRequest(BaseModel):
     dimensions: dict[str, dict[str, float]] = Field(default_factory=dict)  # 5 维度比例 → persona_factory
     auto_recommend: bool = False
     prompt_version: str | None = None    # 用某历史版本
+    strategy: Literal["static", "coverage-ucb"] = "static"
+    batch_size: int = Field(default=0, ge=0, le=100)
+    coverage_target: float = Field(default=1.0, gt=0.0, le=1.0)
+    patience: int = Field(default=0, ge=0, le=100)
 
 
 class PreviewRequest(BaseModel):
@@ -104,6 +112,7 @@ def list_tests_for_task(task_id: str):
             n_results=r.get("n_results", 0),
             pass_rate=r.get("pass_rate"),
             task_score_avg=r.get("task_score_avg"),
+            **_coverage_metrics(r["run_id"]),
             milestones=_test_milestones(r, task_id),
         )
         for r in runs
@@ -126,12 +135,30 @@ def get_test(test_id: str):
         n_results=r.get("n_results", 0),
         pass_rate=r.get("pass_rate"),
         task_score_avg=r.get("task_score_avg"),
+        **_coverage_metrics(r["run_id"]),
         milestones=_test_milestones(r, r["task_id"]),
     )
 
 
 _TEST_JOBS: dict[str, dict] = {}
 _SAFE_TEST_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
+
+
+def _coverage_metrics(test_id: str) -> dict[str, float | None]:
+    path = ROOT / "traces" / test_id / "coverage.json"
+    if not path.exists():
+        return {"observed_coverage": None, "declared_coverage": None,
+                "overall_coverage": None}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return {
+            "observed_coverage": data.get("observed_weighted_coverage"),
+            "declared_coverage": data.get("declared_weighted_coverage"),
+            "overall_coverage": data.get("weighted_coverage"),
+        }
+    except (OSError, ValueError, TypeError):
+        return {"observed_coverage": None, "declared_coverage": None,
+                "overall_coverage": None}
 
 
 @router.post("/tasks/{task_id}/tests", response_model=JobStatus)
@@ -179,6 +206,8 @@ def start_test(task_id: str, req: NewTestRequest, background: BackgroundTasks):
         errors.append("缺少评分器（grader.py）")
     if req.prompt_version is not None:
         errors.append("prompt_version 尚不支持按次运行，请先切换任务版本后再启动")
+    if req.strategy == "coverage-ucb" and req.dimensions:
+        errors.append("coverage-ucb 暂不支持维度动态 Persona，请使用已审核剧本")
     if errors:
         raise HTTPException(422, "配置预检失败:\n" + "\n".join(f"• {e}" for e in errors))
 
@@ -189,32 +218,42 @@ def start_test(task_id: str, req: NewTestRequest, background: BackgroundTasks):
             "test_id 只能包含英文字母、数字、下划线和连字符，且必须以字母或数字开头",
         )
     job_id = f"test_{test_id}"
+    from ..execution import CancellationToken
+    cancellation = CancellationToken()
     _TEST_JOBS[job_id] = {"status": "running", "task_id": task_id,
-                          "test_id": test_id, "log": []}
+                          "test_id": test_id, "log": [], "events": [],
+                          "cancellation": cancellation}
 
     def _run_batch():
         try:
-            cmd = [sys.executable, "-m", "claw_eval.cli", "batch",
-                   "--task", task_id, "--total", str(req.total),
-                   "--label", test_id]
-            if req.no_judge:
-                cmd.append("--no-judge")
-            if req.dimensions:
-                # 维度模式 → persona_factory(优先)
-                cmd += ["--dimensions",
-                          json.dumps(req.dimensions, ensure_ascii=False)]
-            elif req.weights:
-                cmd += ["--weights", json.dumps(req.weights, ensure_ascii=False)]
-            env = {**os.environ, "PYTHONPATH": str(ROOT / "src")}
-            proc = subprocess.run(cmd, capture_output=True, text=True,
-                                     env=env, cwd=str(ROOT))
-            combined_log = "\n".join(
-                part for part in (proc.stdout, proc.stderr) if part
+            from ..execution import BatchRunRequest, ExecutionEvent, execute_batch
+
+            def record_progress(event: ExecutionEvent) -> None:
+                job = _TEST_JOBS[job_id]
+                serialized = event.model_dump(mode="json")
+                job["events"].append(serialized)
+                # Bound in-memory state for long runs while keeping recent detail.
+                job["events"] = job["events"][-100:]
+                if event.kind == "case_finished":
+                    job["log"] = (
+                        f"{event.completed_cases}/{event.total_cases} cases; "
+                        f"latest={event.persona_id}:{event.status}"
+                    )
+
+            result = execute_batch(BatchRunRequest(
+                task=task_id, run_id=test_id, total=req.total,
+                no_judge=req.no_judge, batch_size=req.batch_size,
+                strategy=req.strategy, coverage_target=req.coverage_target,
+                patience=req.patience, dashboard_out=False,
+                weights=req.weights, dimensions=req.dimensions,
+            ), repo_root=ROOT, on_event=record_progress,
+                cancellation=cancellation)
+            _TEST_JOBS[job_id]["log"] = (
+                f"batch completed; cases={result.completed_cases}; "
+                f"observed={result.observed_coverage:.1%}; "
+                f"declared={result.declared_coverage:.1%}; "
+                f"artifacts=traces/{test_id}"
             )
-            _TEST_JOBS[job_id]["log"] = combined_log[-3000:]
-            if proc.returncode != 0:
-                _TEST_JOBS[job_id]["status"] = "failed"
-                return
             # 为本次 run 单独生成报告
             try:
                 from ..report.builder import build_dashboard_from_dir
@@ -225,12 +264,13 @@ def start_test(task_id: str, req: NewTestRequest, background: BackgroundTasks):
             except Exception:
                 pass
             if req.auto_recommend:
+                env = {**os.environ, "PYTHONPATH": str(ROOT / "src")}
                 rp = subprocess.run(
                     [sys.executable, "-m", "claw_eval.cli", "recommend",
                      "--task", task_id],
                     capture_output=True, text=True, env=env, cwd=str(ROOT))
                 _TEST_JOBS[job_id]["log"] += "\n--- recommend ---\n" + rp.stdout[-1500:]
-            _TEST_JOBS[job_id]["status"] = "done"
+            _TEST_JOBS[job_id]["status"] = result.status.value
         except Exception as exc:
             _TEST_JOBS[job_id]["status"] = "failed"
             _TEST_JOBS[job_id]["log"] = str(exc)
@@ -247,6 +287,31 @@ def get_test_job(job_id: str):
     j = _TEST_JOBS[job_id]
     return JobStatus(job_id=job_id, status=j["status"],
                       message=str(j.get("log", ""))[-1500:])
+
+
+@router.post("/jobs/test/{job_id}/cancel", response_model=JobStatus)
+def cancel_test_job(job_id: str):
+    if job_id not in _TEST_JOBS:
+        raise HTTPException(404)
+    job = _TEST_JOBS[job_id]
+    if job["status"] != "running":
+        return JobStatus(job_id=job_id, status=job["status"],
+                         message="任务已结束，无需取消")
+    job["cancellation"].cancel()
+    job["status"] = "cancelling"
+    job["log"] = "取消已请求；当前 wave 完成落盘后停止"
+    state_path = ROOT / "traces" / job.get("test_id", "") / "run_state.json"
+    if state_path.exists():
+        from ..execution import RunStatus, load_run_state, transition_run_state
+        previous = load_run_state(state_path)
+        transition_run_state(
+            state_path, run_id=previous.run_id, status=RunStatus.CANCELLING,
+            completed_cases=previous.completed_cases,
+            expected_cases=previous.expected_cases,
+            failures=previous.failures, stop_reason=previous.stop_reason,
+        )
+    return JobStatus(job_id=job_id, status="cancelling",
+                     message=job["log"])
 
 
 @router.post("/tasks/{task_id}/preview-personas", response_model=PreviewResult)

@@ -166,3 +166,60 @@ def test_request_models_reject_unsafe_or_unbounded_inputs():
         )
     with pytest.raises(ValidationError):
         routes_tests.NewTestRequest(total=501)
+
+
+def test_new_test_request_validates_adaptive_settings():
+    req = routes_tests.NewTestRequest(
+        total=20, strategy="coverage-ucb", batch_size=4,
+        coverage_target=0.95, patience=3)
+    assert req.strategy == "coverage-ucb"
+    assert req.batch_size == 4
+    with pytest.raises(ValidationError):
+        routes_tests.NewTestRequest(total=20, coverage_target=0)
+    with pytest.raises(ValidationError):
+        routes_tests.NewTestRequest(total=20, strategy="unknown")
+
+
+def test_start_test_forwards_adaptive_executor_options(tmp_path: Path, monkeypatch):
+    tasks_dir = tmp_path / "tasks"
+    task_dir = tasks_dir / "demo"
+    _write_task(task_dir)
+    save_rubrics([_rubric()], task_dir / "rubrics.yaml")
+    _write_persona(task_dir / "personas" / "happy_path.yaml")
+    monkeypatch.setattr(routes_tests, "ROOT", tmp_path)
+    monkeypatch.setattr(routes_tests, "TASKS_DIR", tasks_dir)
+    monkeypatch.setattr(routes_tests, "REPORTS_DIR", tmp_path / "reports")
+    captured = {}
+    from claw_eval.execution import BatchRunResult
+    monkeypatch.setattr(
+        "claw_eval.execution.execute_batch",
+        lambda request, **kwargs: (
+            captured.update(request=request) or BatchRunResult(
+                run_id=request.run_id, run_dir=tmp_path / "traces" / request.run_id)))
+    monkeypatch.setattr(
+        "claw_eval.report.builder.build_dashboard_from_dir",
+        lambda *args, **kwargs: None)
+    background = BackgroundTasks()
+    routes_tests.start_test("demo", routes_tests.NewTestRequest(
+        test_id="adaptive", total=20, strategy="coverage-ucb",
+        batch_size=4, coverage_target=0.9, patience=3), background)
+    task = background.tasks[0]
+    task.func(*task.args, **task.kwargs)
+
+    request = captured["request"]
+    assert request.strategy == "coverage-ucb"
+    assert request.batch_size == 4
+    assert request.coverage_target == 0.9
+    assert request.patience == 3
+    assert request.dashboard_out is False
+
+
+def test_cancel_running_test_job():
+    from claw_eval.execution import CancellationToken
+    token = CancellationToken()
+    routes_tests._TEST_JOBS["test_cancel-me"] = {
+        "status": "running", "log": "", "cancellation": token,
+    }
+    response = routes_tests.cancel_test_job("test_cancel-me")
+    assert response.status == "cancelling"
+    assert token.cancelled is True

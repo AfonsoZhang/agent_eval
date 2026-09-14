@@ -13,12 +13,8 @@ import yaml
 
 from .graders import scoring
 from .graders.llm_judge import LLMJudge
-from .graders.registry import get_grader
-from .models.persona import load_persona
 from .models.rubric import load_rubrics
 from .models.task import TaskDefinition
-from .runner import llm_client
-from .runner.dialogue_loop import run_dialogue
 from .runner.trace_io import load_trace
 
 app = typer.Typer(add_completion=False, help="对话模型指令遵循自动评测系统")
@@ -32,9 +28,8 @@ _LOG_LOCK = threading.Lock()                     # 并发输出避免完全错�
 # ------------------------------------------------------------------
 
 def _load_models_cfg(path: str | None) -> dict:
-    cfg_path = Path(path) if path else _ROOT / "configs" / "models.yaml"
-    with open(cfg_path, encoding="utf-8") as f:
-        return yaml.safe_load(f)
+    from .execution.runtime import load_models_config
+    return load_models_config(_ROOT, path)
 
 
 def _task_dir(task: str) -> Path:
@@ -47,15 +42,8 @@ def _load_saved_api_key(key_env: str) -> str | None:
 
     文件按 provider 名存(如 deepseek),env 名 DEEPSEEK_API_KEY → provider deepseek。
     """
-    keys_file = Path.home() / ".claw_eval" / "api_keys.yaml"
-    if not keys_file.exists():
-        return None
-    try:
-        keys = yaml.safe_load(keys_file.read_text(encoding="utf-8")) or {}
-    except Exception:  # noqa: BLE001
-        return None
-    provider = key_env.removesuffix("_API_KEY").lower()
-    return keys.get(provider) or None
+    from .execution.runtime import load_saved_api_key
+    return load_saved_api_key(key_env)
 
 
 def _configure_provider(cfg: dict) -> None:
@@ -63,18 +51,10 @@ def _configure_provider(cfg: dict) -> None:
 
     key 寻找顺序:环境变量 → ~/.claw_eval/api_keys.yaml(UI 保存)。
     """
-    prov = cfg.get("provider")
-    if not prov:
-        return
-    base_url = prov.get("base_url")
-    key_env = prov.get("api_key_env", "")
-    api_key = os.environ.get(key_env) if key_env else None
-    if not api_key and key_env:
-        api_key = _load_saved_api_key(key_env)
-    if base_url and not api_key:
-        typer.echo(f"[warning] {key_env} 未设置(环境变量和 UI 保存的都没有),"
-                   f"LLM 调用会失败。export {key_env}=<key> 或在网页「全局配置」里填")
-    llm_client.configure(api_base=base_url, api_key=api_key)
+    from .execution.runtime import configure_provider
+    warning = configure_provider(cfg)
+    if warning:
+        typer.echo(f"[warning] {warning}")
 
 
 def _step_cfg(cfg: dict, step: str, fallback: str = "judge") -> dict:
@@ -82,30 +62,18 @@ def _step_cfg(cfg: dict, step: str, fallback: str = "judge") -> dict:
 
     返回 {"model": ..., "temperature": ..., "reasoning_effort": ...}
     """
-    fb = cfg.get(fallback, {})
-    s = cfg.get(step, {})
-    return {
-        "model": s.get("model") or fb.get("model", ""),
-        "temperature": s.get("temperature", fb.get("temperature", 0.0)),
-        "reasoning_effort": s.get("reasoning_effort", fb.get("reasoning_effort")),
-    }
+    from .execution.runtime import step_config
+    return step_config(cfg, step, fallback)
 
 
 def _make_judge(cfg: dict) -> LLMJudge:
-    c = _step_cfg(cfg, "judge")
-    return LLMJudge(c["model"], c["temperature"], c["reasoning_effort"])
+    from .execution.runtime import make_judge
+    return make_judge(cfg)
 
 
 def _grade_trace(trace_path, task: TaskDefinition, rubrics, judge):
-    _start, messages, _end = load_trace(trace_path)
-    grader = get_grader(task.task_dir)
-    result = grader.grade(messages, task, rubrics, judge)
-    resolved_trace = Path(trace_path).resolve()
-    try:
-        result.trace_path = str(resolved_trace.relative_to(_ROOT))
-    except ValueError:
-        result.trace_path = str(resolved_trace)
-    return result
+    from .execution.runtime import grade_trace
+    return grade_trace(Path(trace_path), task, rubrics, judge, _ROOT)
 
 
 def _echo_result(result, prefix: str = "") -> None:
@@ -119,11 +87,8 @@ def _echo_result(result, prefix: str = "") -> None:
 
 def _batch_completion_status(expected: int, succeeded: int) -> str:
     """Map case counts to a truthful persisted run status."""
-    if expected > 0 and succeeded == expected:
-        return "done"
-    if succeeded == 0:
-        return "failed"
-    return "partial"
+    from .execution.session import completion_status
+    return completion_status(expected, succeeded)
 
 
 def _run_one_trial(task_dir: Path, task_def: TaskDefinition, rubrics,
@@ -140,54 +105,19 @@ def _run_one_trial(task_dir: Path, task_def: TaskDefinition, rubrics,
     persona_override:   若非 None,直接用这个 Persona 对象(--dimensions 模式
                         从 persona_factory 生成的实例),persona_name 仍用 id。
     """
-    if persona_override is not None:
-        persona_obj = persona_override
-    else:
-        persona_obj = load_persona(
-            task_dir / "personas" / f"{persona_name}.yaml",
-            personalities_dir=_ROOT / "personalities",
-            noise_file=_ROOT / "configs" / "noise_profiles.yaml",
-        )
-    if noise_overlay_kinds:
-        # 这通是「噪音 case」:全程必噪(rate=1.0),kinds 用 overlay 指定的
-        from .models.persona import load_noise_kinds
-        all_kinds = load_noise_kinds(_ROOT / "configs" / "noise_profiles.yaml")
-        chosen = [all_kinds[k] for k in noise_overlay_kinds if k in all_kinds]
-        persona_obj = persona_obj.model_copy(update={
-            "noise_rate": 1.0,
-            "noise_kinds": chosen,
-        })
-    trace_path = (
-        _ROOT / "traces" / run_id
-        / f"{task_def.task_id}_{persona_name}_t{trial_idx + 1}.jsonl"
-    )
-    run_dialogue(
-        task_def, persona_obj,
-        sut_model=cfg["sut"]["model"],
-        simulator_model=cfg["simulator"]["model"],
-        trace_path=trace_path,
-        sut_temperature=cfg["sut"].get("temperature", 0.7),
-        simulator_temperature=cfg["simulator"].get("temperature", 0.7),
-        sut_reasoning_effort=cfg["sut"].get("reasoning_effort"),
-        simulator_reasoning_effort=cfg["simulator"].get("reasoning_effort"),
-        simulator_seed=trial_idx + 1,    # 噪音掷骰种子,每 trial 不同但可复现
-    )
-    result = _grade_trace(trace_path, task_def, rubrics, judge)
-    result.persona_id = persona_obj.id
-    result.script_id = getattr(persona_obj, 'script_id', '') or persona_obj.id
-    try:
-        result.demographics = persona_obj.demographics.model_dump()
-    except Exception:
-        pass
+    from .execution.runtime import run_one_trial
 
-    out_path = trace_path.with_suffix(".result.json")
-    out_path.write_text(
-        json.dumps(result.model_dump(), ensure_ascii=False, indent=2),
-        encoding="utf-8")
-    with _LOG_LOCK:
-        typer.echo(f"  ✓ [{persona_name} t{trial_idx + 1}/{total_trials}] "
-                   f"task_score={result.task_score} passed={result.passed}")
-    return result.task_score
+    def log(message: str) -> None:
+        with _LOG_LOCK:
+            typer.echo(message)
+
+    return run_one_trial(
+        repo_root=_ROOT, task_dir=task_dir, task=task_def, rubrics=rubrics,
+        persona_name=persona_name, trial_index=trial_idx,
+        total_trials=total_trials, cfg=cfg, judge=judge, run_id=run_id,
+        noise_overlay_kinds=noise_overlay_kinds,
+        persona_override=persona_override, log=log,
+    )
 
 
 # ------------------------------------------------------------------
@@ -235,6 +165,16 @@ def batch(task: str = typer.Option(..., help="任务 id 或目录"),
           no_judge: bool = typer.Option(False),
           concurrency: int = typer.Option(
               0, help="并发对话数;0 = 用配置文件的默认"),
+          batch_size: int = typer.Option(
+              0, help="每个反馈 wave 的 case 数;0 = 与并发数相同"),
+          strategy: str = typer.Option(
+              "static", help="采样策略:static 或 coverage-ucb"),
+          coverage_target: float = typer.Option(
+              1.0, help="UCB 声明覆盖率达到该值后早停(0-1)"),
+          patience: int = typer.Option(
+              0, help="连续多少个 wave 无新增实测证据后早停;0 = 禁用"),
+          resume: bool = typer.Option(
+              False, help="从 --label 指定的中断 coverage-ucb run 继续"),
           dashboard_out: bool = typer.Option(True),
           label: str = typer.Option(
               "", help="run_id 标签(回归对比用);默认时间戳"),
@@ -250,197 +190,50 @@ def batch(task: str = typer.Option(..., help="任务 id 或目录"),
       uniform:   `--trials 3` —— 每个 persona 跑 3 次
       比例分配:  `--total 100` —— 按 sampling.yaml 权重把 100 个 trial 分给各 persona
     """
-    task_dir = _task_dir(task)
-    task_def = TaskDefinition.from_yaml(task_dir / "task.yaml")
-    rubrics = load_rubrics(task_dir / "rubrics.yaml")
-    cfg = _load_models_cfg(config)
-    _configure_provider(cfg)
-    judge = None if no_judge else _make_judge(cfg)
-
-    n_workers = concurrency or int(cfg.get("concurrency", 4))
-
-    # ============== --dimensions 模式 ==============
-    # 优先级最高:走 persona_factory 随机生成,不读 sampling.yaml
-    generated_personas: list = []
-    if dimensions:
-        import json as _json
-        try:
-            dim_cfg = _json.loads(dimensions)
-        except Exception as exc:
-            typer.echo(f"[error] --dimensions 解析失败:{exc}")
-            raise typer.Exit(1)
-        if total <= 0:
-            typer.echo("[error] --dimensions 必须配合 --total N")
-            raise typer.Exit(1)
-        from .persona_factory import generate_personas
-        try:
-            generated_personas = generate_personas(
-                dim_cfg, task_dir, n=total,
-                seed=abs(hash(label or "")) & 0xFFFFFFFF)
-        except Exception as exc:
-            typer.echo(f"[error] persona 生成失败:{exc}")
-            raise typer.Exit(1)
-        typer.echo(f"[batch · 维度采样] {task_def.task_id}: total={total} → "
-                   f"{len(generated_personas)} 个生成 persona,并发 {n_workers}")
-        # 把生成的 persona 作为 pairs,name 用 id,trial_idx 用 0
-        names = list({p.id for p in generated_personas})  # 集合,可能重复
-        pairs = [(p.id, i) for i, p in enumerate(generated_personas)]
-        noise_overlay_for_idx: dict[int, list] = {}
-    else:
-        noise_overlay_for_idx = {}
-    if dimensions:
-        pass    # 上面已处理
-    elif total > 0:
-        # 比例分配模式
-        from .sampling import allocate, load_sampling, select_noise_cases
-        samp_file = task_dir / "sampling.yaml"
-        if not samp_file.exists():
-            typer.echo(f"[error] --total 模式需要 {samp_file}")
-            raise typer.Exit(1)
-        sampling_cfg = load_sampling(samp_file)
-        # 优先用 --weights JSON override
-        if weights:
-            import json as _json
-            try:
-                _override = _json.loads(weights)
-                if not isinstance(_override, dict):
-                    raise ValueError("--weights 必须是 JSON 字典")
-                weights_use = {k: float(v) for k, v in _override.items()}
-                typer.echo(f"  --weights override: {weights_use}")
-            except Exception as exc:
-                typer.echo(f"[error] --weights 解析失败:{exc}")
-                raise typer.Exit(1)
-        else:
-            weights_use = sampling_cfg.weights
-        if personas:
-            picked = {p.strip() for p in personas.split(",") if p.strip()}
-            weights_use = {k: v for k, v in weights_use.items() if k in picked}
-        alloc = {k: n for k, n in allocate(weights_use, total).items() if n > 0}
-        names = list(alloc.keys())
-        pairs = [(name, i) for name, n in alloc.items() for i in range(n)]
-        dist = ", ".join(f"{k}×{v}" for k, v in alloc.items())
-        typer.echo(f"[batch · 比例分配] {task_def.task_id}: total={total} → "
-                   f"{dist},并发 {n_workers}")
-
-        # 噪音 overlay:选出 round(N × rate) 个噪音 case
-        ov = sampling_cfg.noise_overlay
-        if ov.rate > 0 and ov.kinds:
-            noise_idx_set = select_noise_cases(
-                len(pairs), ov.rate,
-                seed=abs(hash(label or "")) & 0xFFFFFFFF)
-            for i in noise_idx_set:
-                noise_overlay_for_idx[i] = ov.kinds
-            typer.echo(f"  噪音 overlay: rate={ov.rate} kinds={ov.kinds} "
-                       f"→ {len(noise_idx_set)}/{len(pairs)} 个噪音 case")
-    else:
-        # uniform 模式
-        if personas:
-            names = [p.strip() for p in personas.split(",") if p.strip()]
-        else:
-            names = sorted(p.stem for p in (task_dir / "personas").glob("*.yaml"))
-        pairs = [(name, i) for name in names for i in range(trials)]
-        typer.echo(f"[batch · uniform] {task_def.task_id}: {len(names)} persona × "
-                   f"{trials} trials = {len(pairs)} 次,并发 {n_workers}")
-
-    if not pairs:
-        typer.echo("[error] 没有可运行的 case，请检查 persona、权重或 total")
-        raise typer.Exit(1)
-
+    from .execution import BatchRunRequest, execute_batch
     run_id = label or datetime.now().strftime("%Y%m%d_%H%M%S")
-    typer.echo(f"  run_id = {run_id} → traces/{run_id}/")
-    by_persona: dict[str, list[float]] = {name: [] for name in names}
-
-    # 写 DB:开跑时 status=running,跑完 update status=done + 指标
     try:
-        from .db import append_run, update_run
-        from .task_gen.versioning import current_version_label
-        agent_ver = current_version_label(task_dir)
-        run_params = {
-            "label": run_id,
-            "total": total,
-            "trials": trials,
-            "personas": personas,
-            "concurrency": n_workers,
-            "no_judge": no_judge,
-            "config": config,
-        }
-        append_run(run_id, task_def.task_id, run_params,
-                    agent_version=agent_ver)
-    except Exception as exc:  # noqa: BLE001
-        typer.echo(f"  (DB 写入失败 → 跳过历史索引:{exc})")
+        weights_cfg = json.loads(weights) if weights else {}
+        dimensions_cfg = json.loads(dimensions) if dimensions else {}
+        request = BatchRunRequest(
+            task=task, run_id=run_id, personas=personas, trials=trials,
+            total=total, config=config, no_judge=no_judge,
+            concurrency=concurrency, batch_size=batch_size, strategy=strategy,
+            coverage_target=coverage_target, patience=patience, resume=resume,
+            dashboard_out=dashboard_out, weights=weights_cfg,
+            dimensions=dimensions_cfg,
+        )
 
-    # 索引 → 生成的 persona 对象(--dimensions 模式)
-    persona_map: dict[int, object] = {}
-    if generated_personas:
-        for i, p in enumerate(generated_personas):
-            persona_map[i] = p
+        def case_runner(**kwargs):
+            return _run_one_trial(
+                kwargs["task_dir"], kwargs["task"], kwargs["rubrics"],
+                kwargs["persona_name"], kwargs["trial_index"],
+                kwargs["total_trials"], kwargs["cfg"], kwargs["judge"],
+                kwargs["run_id"], kwargs.get("noise_overlay_kinds"),
+                kwargs.get("persona_override"),
+            )
 
-    failures: list[str] = []
-    with ThreadPoolExecutor(max_workers=n_workers) as ex:
-        futures = {
-            ex.submit(_run_one_trial, task_dir, task_def, rubrics,
-                      name, i, trials, cfg, judge, run_id,
-                      noise_overlay_for_idx.get(i),
-                      persona_map.get(i)): (name, i)
-            for name, i in pairs
-        }
-        done = 0
-        for fut in as_completed(futures):
-            name, idx = futures[fut]
-            done += 1
-            try:
-                score = fut.result()
-                by_persona[name].append(score)
-            except Exception as exc:  # noqa: BLE001
-                failures.append(f"{name} t{idx + 1}: {exc}")
-                with _LOG_LOCK:
-                    typer.echo(f"  ✗ [{name} t{idx + 1}] 失败: {exc}")
-            with _LOG_LOCK:
-                typer.echo(f"      ({done}/{len(pairs)} 完成)")
+        result = execute_batch(
+            request, repo_root=_ROOT, case_runner=case_runner, log=typer.echo)
+    except Exception as exc:
+        typer.echo(f"[error] batch 执行失败: {exc}")
+        raise typer.Exit(1)
 
     typer.echo("\n[batch] 汇总:")
-    all_scores = []
-    n_pass = 0
-    for name, scs in by_persona.items():
-        all_scores.extend(scs)
-        n_pass += sum(1 for s in scs if s >= scoring.PASS_THRESHOLD)
-        if len(scs) > 1:
-            ph = scoring.compute_pass_hat_k(scs, k=len(scs))
-            typer.echo(f"  {name:>20}: scores={[round(s,3) for s in scs]}  "
-                       f"Pass^{len(scs)}={ph}")
-        else:
-            typer.echo(f"  {name:>20}: scores={[round(s,3) for s in scs]}")
-
-    # 更新 DB 状态
-    try:
-        from .db import update_run
-        pass_rate = n_pass / len(all_scores) if all_scores else 0.0
-        score_avg = (sum(all_scores) / len(all_scores)) if all_scores else 0.0
-        run_status = _batch_completion_status(len(pairs), len(all_scores))
-        note = ""
-        if failures:
-            note = f"{len(failures)}/{len(pairs)} cases failed; " + \
-                " | ".join(failures[:3])
-        update_run(run_id, status=run_status, n_results=len(all_scores),
-                    pass_rate=pass_rate, task_score_avg=score_avg,
-                    note=note[:1000])
-    except Exception:  # noqa: BLE001
-        pass
-
-    if dashboard_out:
-        typer.echo("\n[batch] 生成 dashboard…")
-        try:
-            from .report.builder import build_dashboard_from_dir
-            out = build_dashboard_from_dir(_ROOT / "traces", _ROOT / "reports")
-            typer.echo(f"Dashboard: {out}")
-        except Exception as exc:  # noqa: BLE001
-            typer.echo(f"  [warn] dashboard 生成失败: {exc}")
-
-    if failures:
-        typer.echo(
-            f"\n[error] batch 未完整成功: {len(failures)}/{len(pairs)} 个 case 失败"
-        )
+    for name, scores in result.scores_by_persona.items():
+        typer.echo(f"  {name:>20}: scores={[round(score, 3) for score in scores]}")
+    typer.echo(
+        f"Observed coverage: {result.observed_covered_atoms}/"
+        f"{result.observed_total_atoms} ({result.observed_coverage:.1%})")
+    typer.echo(
+        f"Declared coverage: {result.declared_covered_atoms}/"
+        f"{result.declared_total_atoms} ({result.declared_coverage:.1%})")
+    typer.echo(f"Overall coverage: {result.covered_atoms}/{result.total_atoms} "
+               f"({result.weighted_coverage:.1%})")
+    if result.failures:
+        typer.echo(f"[error] batch 未完整成功: {len(result.failures)} 个 case 失败")
         raise typer.Exit(1)
+    return
 
 
 @app.command("safety-test")
