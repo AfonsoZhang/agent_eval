@@ -72,6 +72,7 @@ export const MOCK_TESTS: Record<string, TestInfo[]> = {
       agent_version: 'v3-coupon-fix',
       params: { total: 30, no_judge: false },
       n_results: 30, pass_rate: 0.42, task_score_avg: 0.65,
+      observed_coverage: 0.38, declared_coverage: 0.83, overall_coverage: 0.71,
       milestones: stableMs('m1', 4),
     },
     {
@@ -81,6 +82,7 @@ export const MOCK_TESTS: Record<string, TestInfo[]> = {
       agent_version: 'vN_opening_peak_reminder',
       params: { total: 20, no_judge: false },
       n_results: 20, pass_rate: 0.0, task_score_avg: 0.08,
+      observed_coverage: 0.24, declared_coverage: 0.72, overall_coverage: 0.59,
       milestones: stableMs('m1', 4),
     },
     {
@@ -90,6 +92,7 @@ export const MOCK_TESTS: Record<string, TestInfo[]> = {
       agent_version: 'v1-initial',
       params: { total: 26, no_judge: false },
       n_results: 26, pass_rate: 0.08, task_score_avg: 0.54,
+      observed_coverage: 0.31, declared_coverage: 0.76, overall_coverage: 0.64,
       milestones: stableMs('m1', 4),
     },
   ],
@@ -99,6 +102,7 @@ export const MOCK_TESTS: Record<string, TestInfo[]> = {
       status: 'done', created_at: '2026-05-19T14:00',
       agent_version: 'v1', params: { total: 30 },
       n_results: 30, pass_rate: 0.28, task_score_avg: 0.51,
+      observed_coverage: 0.35, declared_coverage: 0.80, overall_coverage: 0.68,
       milestones: stableMs('m1', 4),
     },
   ],

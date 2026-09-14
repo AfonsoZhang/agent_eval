@@ -35,6 +35,10 @@ export function NewTestForm({ taskId, onCancel, onStarted }: Props) {
   const [total, setTotal] = useState<number | null>(null)
   const [noJudge, setNoJudge] = useState(false)
   const [autoRec, setAutoRec] = useState(false)
+  const [adaptive, setAdaptive] = useState(false)
+  const [batchSize, setBatchSize] = useState(4)
+  const [coverageTarget, setCoverageTarget] = useState(0.95)
+  const [patience, setPatience] = useState(5)
 
   // 各维度的比例:{ attitude: {cooperative: 60, refuse: 40}, ... }
   const [dims, setDims] = useState<AllDims>({
@@ -187,8 +191,39 @@ export function NewTestForm({ taskId, onCancel, onStarted }: Props) {
         </FormField>
       </div>
 
+      <div className="border border-border rounded-lg px-4 py-3 space-y-3">
+        <label className="flex items-center gap-2 text-sm font-medium">
+          <input type="checkbox" checked={adaptive}
+                 onChange={e => { setAdaptive(e.target.checked); setPreview(null) }}
+                 className="accent-foreground" />
+          Coverage-guided 自适应评测
+        </label>
+        <div className="text-xs text-muted-foreground">
+          按 wave 运行已审核剧本，并优先选择尚未覆盖的路径；此模式不生成维度 Persona。
+        </div>
+        {adaptive && (
+          <div className="grid grid-cols-3 gap-3">
+            <FormField label="Wave 大小">
+              <input type="number" min={1} max={100} value={batchSize}
+                     onChange={e => setBatchSize(Math.max(1, parseInt(e.target.value) || 1))}
+                     className="w-full px-2.5 py-1.5 border border-border rounded-md text-sm" />
+            </FormField>
+            <FormField label="声明覆盖目标">
+              <input type="number" min={0.01} max={1} step={0.01} value={coverageTarget}
+                     onChange={e => setCoverageTarget(Math.min(1, Math.max(0.01, parseFloat(e.target.value) || 0.95)))}
+                     className="w-full px-2.5 py-1.5 border border-border rounded-md text-sm" />
+            </FormField>
+            <FormField label="实测无增益容忍数">
+              <input type="number" min={0} max={100} value={patience}
+                     onChange={e => setPatience(Math.max(0, parseInt(e.target.value) || 0))}
+                     className="w-full px-2.5 py-1.5 border border-border rounded-md text-sm" />
+            </FormField>
+          </div>
+        )}
+      </div>
+
       {/* 5 维度区 */}
-      <div className="space-y-3">
+      {!adaptive && <div className="space-y-3">
         <div className="flex items-center justify-between">
           <h3 className="text-sm font-semibold">模拟用户特点</h3>
           <div className="text-xs text-muted-foreground">
@@ -208,10 +243,10 @@ export function NewTestForm({ taskId, onCancel, onStarted }: Props) {
             onChange={next => setDims({ ...dims, [dim.dim]: next })}
           />
         ))}
-      </div>
+      </div>}
 
       {/* 预览按钮 + 结果 */}
-      <div className="flex items-center gap-2">
+      {!adaptive && <div className="flex items-center gap-2">
         <Button
           variant="outline"
           onClick={() => previewMut.mutate()}
@@ -225,9 +260,9 @@ export function NewTestForm({ taskId, onCancel, onStarted }: Props) {
             <RotateCcw size={12} /> 清除预览
           </Button>
         )}
-      </div>
+      </div>}
 
-      {preview && (
+      {!adaptive && preview && (
         <PreviewSection preview={preview} total={effectiveTotal} />
       )}
 
@@ -240,7 +275,8 @@ export function NewTestForm({ taskId, onCancel, onStarted }: Props) {
       {/* 启动按钮 */}
       <div className="flex items-center justify-between border-t border-border pt-4">
         <div className="text-xs text-muted-foreground">
-          {hasAnyDim ?
+          {adaptive ?
+            `${effectiveTotal} 次运行预算 · ${nScripts} 个已审核剧本 · wave ${batchSize}` : hasAnyDim ?
             `${effectiveTotal} 个模拟用户 = ${effectiveTotal} 次运行（${nTraitCombos} 种特点 × ${nScripts} 个剧本轮询）· 预计 ~${Math.ceil(effectiveTotal / 4)} 分钟${autoRec ? ' + 建议 ~3min' : ''}` :
             '⚠ 至少给一个特点维度配比例'}
         </div>
@@ -248,11 +284,15 @@ export function NewTestForm({ taskId, onCancel, onStarted }: Props) {
           <Button variant="ghost" onClick={onCancel}>取消</Button>
           <Button
             variant="primary"
-            disabled={!hasAnyDim || startMut.isPending}
+            disabled={(!adaptive && !hasAnyDim) || (adaptive && nScripts === 0) || startMut.isPending}
             onClick={() => startMut.mutate({
               test_id: testId,
               total: effectiveTotal, no_judge: noJudge,
-              dimensions: activeDims,
+              dimensions: adaptive ? undefined : activeDims,
+              strategy: adaptive ? 'coverage-ucb' : 'static',
+              batch_size: adaptive ? batchSize : undefined,
+              coverage_target: adaptive ? coverageTarget : undefined,
+              patience: adaptive ? patience : undefined,
               auto_recommend: autoRec,
             })}
           >

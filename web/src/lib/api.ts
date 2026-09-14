@@ -60,6 +60,9 @@ export interface TestInfo {
   n_results: number
   pass_rate: number | null
   task_score_avg: number | null
+  observed_coverage: number | null
+  declared_coverage: number | null
+  overall_coverage: number | null
   milestones: Milestones
 }
 
@@ -77,6 +80,10 @@ export interface NewTestRequest {
   dimensions?: Record<string, Record<string, number>>
   auto_recommend?: boolean
   prompt_version?: string | null
+  strategy?: 'static' | 'coverage-ucb'
+  batch_size?: number
+  coverage_target?: number
+  patience?: number
 }
 
 export interface PreviewResult {

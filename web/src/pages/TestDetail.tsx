@@ -136,6 +136,19 @@ export default function TestDetail() {
         </div>
       </Card>
 
+      {/* 覆盖率口径分开展示，避免把配置声明误认为真实命中。 */}
+      <Card className="p-5">
+        <h2 className="text-sm font-semibold mb-1">覆盖率</h2>
+        <p className="text-xs text-muted-foreground mb-4">
+          实测覆盖来自运行证据；声明覆盖来自 persona / 配置的预期范围。
+        </p>
+        <div className="grid grid-cols-3 gap-4">
+          <CoverageMetric label="实测 observed" value={test.observed_coverage} />
+          <CoverageMetric label="声明 declared" value={test.declared_coverage} />
+          <CoverageMetric label="综合 overall（兼容口径）" value={test.overall_coverage} muted />
+        </div>
+      </Card>
+
       {/* 进度 */}
       <Card className="px-5 py-4">
         <h2 className="text-sm font-semibold mb-3">进度</h2>
@@ -171,6 +184,21 @@ export default function TestDetail() {
 
       {/* 3 Tab */}
       <Tabs taskId={test.task_id} testId={testId} />
+    </div>
+  )
+}
+
+function CoverageMetric({ label, value, muted = false }: {
+  label: string
+  value: number | null
+  muted?: boolean
+}) {
+  return (
+    <div className="rounded-md bg-muted px-4 py-3">
+      <div className="text-xs text-muted-foreground">{label}</div>
+      <div className={`text-2xl font-semibold mt-1 ${muted ? 'text-muted-foreground' : ''}`}>
+        {value == null ? '—' : `${(value * 100).toFixed(1)}%`}
+      </div>
     </div>
   )
 }

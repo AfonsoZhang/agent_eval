@@ -37,6 +37,21 @@ def _project_root() -> Path:
 
 _PROJECT_ROOT = _project_root()
 
+_COVERAGE_REPORT_FIELDS = {
+    "observed_weighted_coverage", "observed_covered_atoms",
+    "observed_total_atoms", "declared_weighted_coverage",
+    "declared_covered_atoms", "declared_total_atoms", "weighted_coverage",
+}
+
+
+def _load_coverage_summary(path: Path) -> dict | None:
+    """Load only snapshots that support the explicit split report contract."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, TypeError):
+        return None
+    return data if isinstance(data, dict) and _COVERAGE_REPORT_FIELDS <= data.keys() else None
+
 
 def _env():
     from jinja2 import Environment, FileSystemLoader, select_autoescape
@@ -191,7 +206,8 @@ def _compute_dimensions_analysis(results: list[GradingResult]) -> dict:
 
 
 def build_dashboard(results: list[GradingResult], out_dir: str | Path,
-                    task_names: dict[str, str] | None = None) -> Path:
+                    task_names: dict[str, str] | None = None,
+                    coverage_summary: dict | None = None) -> Path:
     """按任务分组渲染:index 总览 + 每任务详情页 + 各单 case 报告。
 
     返回 index.html 路径。
@@ -310,6 +326,7 @@ def build_dashboard(results: list[GradingResult], out_dir: str | Path,
             persona_meta=persona_meta,
             persona_demo=persona_demo,
             dimensions_analysis=dimensions_analysis,
+            coverage=coverage_summary,
         )
         (out_dir / page_file).write_text(html, encoding="utf-8")
 
@@ -324,6 +341,7 @@ def build_dashboard(results: list[GradingResult], out_dir: str | Path,
         tasks=tasks_meta,
         total_runs=len(results),
         task_count=len(groups),
+        coverage=coverage_summary,
     )
     out_path = out_dir / "index.html"
     out_path.write_text(index_html, encoding="utf-8")
@@ -363,4 +381,6 @@ def build_dashboard_from_dir(traces_dir: str | Path,
                         pass
             break
 
-    return build_dashboard(results, out_dir, task_names)
+    coverage_summary = _load_coverage_summary(Path(traces_dir) / "coverage.json")
+
+    return build_dashboard(results, out_dir, task_names, coverage_summary)

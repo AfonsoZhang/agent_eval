@@ -69,7 +69,9 @@
       </div>
       <div class="stat">
         <div class="stat-num {% if summary.pass_rate >= 0.6 %}score-good{% else %}score-bad{% endif %}">{{ '%.1f' % (summary.pass_rate * 100) }}%</div>
-        <div class="stat-label">通过率</div>
+        <div class="stat-label">通过率{% if summary.pass_rate_ci %}<br>
+          95% CI {{ '%.1f%%' % (summary.pass_rate_ci[0] * 100) }}–{{ '%.1f%%' % (summary.pass_rate_ci[1] * 100) }}
+        {% endif %}</div>
       </div>
       <div class="stat">
         <div class="stat-num dim-comp-text">{{ '%.2f' % summary.avg_completion }}</div>
@@ -81,6 +83,18 @@
       </div>
     </div>
   </div>
+
+  {% if coverage %}
+  <div class="card">
+    <h2>本次运行覆盖率</h2>
+    <div class="stats" style="grid-template-columns:repeat(3,1fr);">
+      <div class="stat"><div class="stat-num">{{ '%.1f' % (coverage.observed_weighted_coverage * 100) }}%</div><div class="stat-label">实测 observed · {{ coverage.observed_covered_atoms }}/{{ coverage.observed_total_atoms }}</div></div>
+      <div class="stat"><div class="stat-num">{{ '%.1f' % (coverage.declared_weighted_coverage * 100) }}%</div><div class="stat-label">声明 declared · {{ coverage.declared_covered_atoms }}/{{ coverage.declared_total_atoms }}</div></div>
+      <div class="stat"><div class="stat-num" style="color:#6b7280;">{{ '%.1f' % (coverage.weighted_coverage * 100) }}%</div><div class="stat-label">综合 overall（兼容口径）</div></div>
+    </div>
+    <div class="meta" style="margin-top:10px;">实测覆盖来自运行证据；声明覆盖仅表示配置预期，不能当作实际走到该流程。</div>
+  </div>
+  {% endif %}
 
   {% if recommendations %}
   <div class="card" style="background: #fef3c7; border-left: 4px solid #f59e0b;">
@@ -237,6 +251,15 @@
           {% set d = regression.new_pass_rate - regression.old_pass_rate %}
           <td class="{% if d > regression.threshold %}score-good{% elif d < -regression.threshold %}score-bad{% endif %}"><strong>{{ '%+.1f' % (d * 100) }} pp</strong></td>
         </tr>
+        {% if regression.old_pass_rate_ci is defined and regression.old_pass_rate_ci
+              and regression.new_pass_rate_ci is defined and regression.new_pass_rate_ci %}
+        <tr>
+          <td>通过率 95% CI</td>
+          <td>{{ '%.1f%%' % (regression.old_pass_rate_ci[0] * 100) }}–{{ '%.1f%%' % (regression.old_pass_rate_ci[1] * 100) }}</td>
+          <td>{{ '%.1f%%' % (regression.new_pass_rate_ci[0] * 100) }}–{{ '%.1f%%' % (regression.new_pass_rate_ci[1] * 100) }}</td>
+          <td class="meta">区间估计</td>
+        </tr>
+        {% endif %}
       </tbody>
     </table>
 

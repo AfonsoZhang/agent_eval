@@ -41,6 +41,18 @@
       共 {{ total_runs }} 条运行 / {{ task_count }} 个任务</div>
   </div>
 
+  {% if coverage %}
+  <div class="card">
+    <h2>本次运行覆盖率</h2>
+    <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:16px;">
+      <div><strong>{{ '%.1f%%' % (coverage.observed_weighted_coverage * 100) }}</strong><br><span class="meta">实测 observed · {{ coverage.observed_covered_atoms }}/{{ coverage.observed_total_atoms }}</span></div>
+      <div><strong>{{ '%.1f%%' % (coverage.declared_weighted_coverage * 100) }}</strong><br><span class="meta">声明 declared · {{ coverage.declared_covered_atoms }}/{{ coverage.declared_total_atoms }}</span></div>
+      <div><span class="meta"><strong>{{ '%.1f%%' % (coverage.weighted_coverage * 100) }}</strong><br>综合 overall（兼容口径）</span></div>
+    </div>
+    <div class="meta" style="margin-top:10px;">实测覆盖来自运行证据；声明覆盖只表示配置声称会覆盖的范围，两者不能互相替代。</div>
+  </div>
+  {% endif %}
+
   <details class="card" open style="background:#fffbe6;">
     <summary style="cursor:pointer;font-size:17px;font-weight:600;color:#444;
                     border-left:3px solid #f5a623;padding-left:10px;
@@ -106,7 +118,10 @@
           <td>{{ t.summary.total_runs }}</td>
           <td>{{ t.summary.pass_count }}</td>
           <td class="{% if t.summary.pass_rate >= 0.6 %}score-good{% else %}score-bad{% endif %}">
-            {{ '%.0f%%' % (t.summary.pass_rate * 100) }}</td>
+            {{ '%.0f%%' % (t.summary.pass_rate * 100) }}
+            {% if t.summary.pass_rate_ci %}<br><span class="meta">
+              95% CI {{ '%.0f%%' % (t.summary.pass_rate_ci[0] * 100) }}–{{ '%.0f%%' % (t.summary.pass_rate_ci[1] * 100) }}
+            </span>{% endif %}</td>
           <td class="dim-comp-text">{{ '%.2f' % t.summary.avg_completion }}</td>
           <td class="dim-robu-text">{{ '%.2f' % t.summary.avg_robustness }}</td>
           <td class="dim-safe-text">{{ '%.2f' % t.summary.avg_safety }}</td>

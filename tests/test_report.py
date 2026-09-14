@@ -116,6 +116,7 @@ def test_build_dashboard_multipage(tmp_path: Path):
     assert "跨任务总览" in index_html
     assert "demo" in index_html                       # 任务 id
     assert "task_demo.html" in index_html             # 链接到任务详情页
+    assert "95% CI" in index_html
 
     # 任务详情页 = 该任务的 persona × rubric
     task_page = tmp_path / "out" / "task_demo.html"
@@ -125,6 +126,7 @@ def test_build_dashboard_multipage(tmp_path: Path):
     assert "flow.step1" in tp_html                    # rubric(热力图列)
     assert "cases/" in tp_html                        # 单 case 链接
     assert "返回跨任务总览" in tp_html
+    assert "95% CI" in tp_html
 
     # 单 case HTML 也被同步写出
     cases = tmp_path / "out" / "cases"
@@ -136,6 +138,30 @@ def test_build_dashboard_empty_results(tmp_path: Path):
     out = build_dashboard([], tmp_path / "out")
     html = out.read_text(encoding="utf-8")
     assert "还没有任何 result.json" in html
+
+
+def test_dashboard_renders_split_coverage(tmp_path: Path):
+    trace = tmp_path / "demo.jsonl"
+    _write_synthetic_trace(trace)
+    res = _result(str(trace))
+    coverage = {
+        "observed_weighted_coverage": 0.25,
+        "observed_covered_atoms": 1,
+        "observed_total_atoms": 4,
+        "declared_weighted_coverage": 0.75,
+        "declared_covered_atoms": 3,
+        "declared_total_atoms": 4,
+        "weighted_coverage": 0.5,
+    }
+    out = build_dashboard([res], tmp_path / "out", coverage_summary=coverage)
+
+    index_html = out.read_text(encoding="utf-8")
+    task_html = (tmp_path / "out" / "task_demo.html").read_text(encoding="utf-8")
+    for html in (index_html, task_html):
+        assert "实测 observed" in html
+        assert "声明 declared" in html
+        assert "25.0%" in html
+        assert "75.0%" in html
 
 
 def test_dashboard_renders_regression_card(tmp_path: Path):
@@ -152,6 +178,8 @@ def test_dashboard_renders_regression_card(tmp_path: Path):
         "old_label": "v1", "new_label": "v2-fixed",
         "old_total": 5, "new_total": 5,
         "old_pass_rate": 0.2, "new_pass_rate": 0.6,
+        "old_pass_rate_ci": [0.05, 0.45],
+        "new_pass_rate_ci": [0.23, 0.88],
         "old_score_avg": 0.40, "new_score_avg": 0.75,
         "by_dimension": [
             ["completion", 0.40, 0.78, 0.38],
@@ -189,6 +217,7 @@ def test_dashboard_renders_regression_card(tmp_path: Path):
     assert "2 改进" in html and "1 退化" in html
     # 总览数字
     assert "0.400" in html and "0.750" in html               # task_score
+    assert "5.0%–45.0%" in html and "23.0%–88.0%" in html
     # 显著变化
     assert "flow.step1" in html                              # 改进
     assert "↑ 改进" in html
