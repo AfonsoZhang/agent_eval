@@ -5,6 +5,7 @@ from pathlib import Path
 
 from claw_eval.models.flow import FlowDiagram, FlowNode, load_flow
 from claw_eval.models.trace import RubricScore
+from claw_eval.models.rubric import load_rubrics
 from claw_eval.report.flow_viz import (
     aggregate_rubric_scores,
     build_flow_option,
@@ -44,11 +45,11 @@ def test_fixture_flow_loads():
 def test_live_upgrade_flow_loads():
     flow = load_flow(_ROOT / "tasks" / "live_upgrade" / "flow.yaml")
     assert flow is not None
-    assert any(n.rubric == "behavior.busy_retain" for n in flow.nodes)
-    # 全部节点 rubric 命名规范
-    for n in flow.nodes:
-        if n.rubric:
-            assert "." in n.rubric
+    assert any(n.rubric == "behavior.busy_response" for n in flow.nodes)
+    rubric_ids = {rubric.id for rubric in load_rubrics(
+        _ROOT / "tasks" / "live_upgrade" / "rubrics.yaml")}
+    # flow.rubric 是真实外键，不只是符合命名格式的自由字符串。
+    assert {node.rubric for node in flow.nodes if node.rubric} <= rubric_ids
 
 
 def test_load_flow_missing_returns_none():

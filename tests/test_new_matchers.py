@@ -4,6 +4,9 @@ from __future__ import annotations
 from claw_eval.graders.matchers.blacklist import check_blacklist
 from claw_eval.graders.matchers.ordered_keyword import check_ordered_keyword
 from claw_eval.graders.matchers.pace_checker import check_pace
+from claw_eval.graders.base import AbstractGrader
+from claw_eval.models.rubric import Rubric, TriggerSpec
+from claw_eval.models.task import TaskDefinition
 from claw_eval.models.trace import TraceMessage
 
 
@@ -98,3 +101,23 @@ def test_blacklist_one_violation_among_two():
 def test_blacklist_empty_banned():
     res = check_blacklist([_a(2, "随便说什么")], banned_words=[])
     assert res.score == 1.0
+
+
+def test_keyword_scope_uses_first_assistant_after_trigger():
+    messages = [
+        _a(1, "您好，请问您是负责人吗？"),
+        _u(2, "我在开车，不方便接电话。"),
+        _a(3, "那我稍后再打。"),
+    ]
+    rubric = Rubric(
+        id="behavior.driving", dimension="robustness", method="keyword",
+        check="开车后结束通话", trigger=TriggerSpec(
+            type="user_keyword", keywords=["开车"]),
+        params={"scope": "first_assistant_after_trigger",
+                "keywords": ["那我稍后再打"], "mode": "any"},
+    )
+    score, _reason, evidence_turn, violations = AbstractGrader._dispatch_rubric(
+        rubric, messages, TaskDefinition(task_id="demo", prompt="x"), "", None)
+    assert score == 1.0
+    assert evidence_turn == 3
+    assert violations == []

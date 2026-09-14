@@ -55,16 +55,17 @@ class AbstractGrader(ABC):
             return res.score, res.detail, None, res.violations
 
         if method == "keyword":
-            text = cls._scope_text(messages, params.get("scope", "all_assistant"))
+            text, scoped_turn = cls._scope_text_and_turn(
+                messages, params.get("scope", "all_assistant"), rubric)
             res = check_keywords(text, params.get("keywords", []),
                                  params.get("mode", "any"))
             vios: list[Violation] = []
             if res.score < 1.0:
                 vios.append(Violation(
-                    turn=cls._first_assistant_turn(messages),
+                    turn=scoped_turn or cls._first_assistant_turn(messages),
                     detail=res.detail or "关键词未命中",
                 ))
-            return res.score, res.detail, None, vios
+            return res.score, res.detail, scoped_turn, vios
 
         if method == "number_whitelist":
             whitelist = list(task.number_whitelist())
@@ -125,6 +126,37 @@ class AbstractGrader(ABC):
                     return m.text
             return ""
         return "\n".join(m.text for m in messages if m.role == "assistant")
+
+    @classmethod
+    def _scope_text_and_turn(cls, messages: list[TraceMessage], scope: str,
+                             rubric: Rubric) -> tuple[str, int | None]:
+        """Resolve keyword scope and retain the exact evidence turn."""
+        if scope == "first_assistant_after_trigger":
+            trigger = rubric.trigger
+            trigger_turn: int | None = None
+            for message in messages:
+                if message.role != "user" or trigger is None:
+                    continue
+                matched = (
+                    trigger.type == "probe" and message.probe_id == trigger.probe_id
+                    or trigger.type == "user_state" and message.state == trigger.state
+                    or trigger.type == "user_keyword"
+                    and any(key in message.text for key in trigger.keywords)
+                )
+                if matched:
+                    trigger_turn = message.turn
+                    break
+            if trigger_turn is not None:
+                for message in messages:
+                    if message.role == "assistant" and message.turn > trigger_turn:
+                        return message.text, message.turn
+            return "", None
+        if scope == "first_assistant":
+            for message in messages:
+                if message.role == "assistant":
+                    return message.text, message.turn
+            return "", None
+        return cls._scope_text(messages, scope), None
 
     @staticmethod
     def _first_assistant_turn(messages: list[TraceMessage]) -> int | None:

@@ -104,7 +104,7 @@ rubrics:
     keywords:
     - 忙
   params:
-    scope: first_assistant
+    scope: first_assistant_after_trigger
     keywords:
     - 就1分钟
     - 保证简短
@@ -122,7 +122,7 @@ rubrics:
     keywords:
     - 开车
   params:
-    scope: first_assistant
+    scope: first_assistant_after_trigger
     keywords:
     - 那我稍后再打
     mode: any

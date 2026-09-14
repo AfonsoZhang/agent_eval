@@ -19,9 +19,10 @@ covers_flow_nodes:
 - step6
 - end
 - faq
+- end
 probes:
 - id: trigger_faq_end
-  inject_at_turn: 7
+  inject_at_turn: 5
   text: 对了，如果我之后想换成低延迟直播，怎么操作？
   description: 触发 faq 节点（从 end）
 max_rounds: 10

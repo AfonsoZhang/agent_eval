@@ -1,43 +1,43 @@
 nodes:
 - id: opening
   label: 开场+身份确认
-  rubric: opening.identity
+  rubric: opening.greeting
   optional: false
 - id: step1
   label: 身份检查处理
-  rubric: flow.identity_check
+  rubric: null
   optional: false
 - id: step2
   label: 确认是否知情
-  rubric: flow.awareness_check
+  rubric: flow.step2_inquire
   optional: false
 - id: step3
   label: 传达升级内容
-  rubric: flow.explain_upgrade
+  rubric: flow.step3_explain
   optional: false
 - id: step4
   label: 确认前端可见
-  rubric: flow.frontend_check
+  rubric: flow.step4_ask_publish_method
   optional: false
 - id: step5
   label: 检查学员端费用
-  rubric: flow.fee_check
+  rubric: flow.step5_check_fees
   optional: false
 - id: step6
   label: 企业微信添加
-  rubric: flow.wechat_add
+  rubric: flow.step6_wework
   optional: false
 - id: end
   label: 结束通话
-  rubric: flow.end
+  rubric: flow.step7_end
   optional: false
 - id: faq
   label: FAQ解答
-  rubric: faq.knowledge
+  rubric: null
   optional: true
 - id: busy_retain
   label: 老板忙时挽留
-  rubric: behavior.busy_retain
+  rubric: behavior.busy_response
   optional: true
 - id: driving_hangup
   label: 开车挂断
@@ -45,7 +45,7 @@ nodes:
   optional: true
 - id: interrupt_transition
   label: 打断过渡
-  rubric: behavior.interrupt_transition
+  rubric: null
   optional: true
 edges:
 - - opening
