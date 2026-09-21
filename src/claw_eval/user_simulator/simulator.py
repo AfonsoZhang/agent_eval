@@ -16,6 +16,7 @@ import random
 from ..models.persona import Persona
 from ..models.trace import TraceMessage
 from ..runner import llm_client
+from ..usage import call_info
 from .probes import probe_for_turn
 from .state_machine import StateMachine
 
@@ -76,6 +77,9 @@ class UserSimulator:
         self._v2 = persona.is_v2
         self.sm = None if self._v2 else StateMachine(persona, rng=self._rng)
         self.user_turn_index = 0
+        # 最近一次 LLM 调用的用量/路由信息;探针强制注入话术时没调 LLM,
+        # 该轮为 None —— 每个对话各自持有一个 UserSimulator 实例。
+        self.last_call: dict | None = None
 
     def next(self, messages: list[TraceMessage]) -> tuple[str, str, bool, str | None]:
         """生成用户的下一句。返回 (话术, 当前状态/场景id, 是否对话结束, 探针ID)。"""
@@ -85,6 +89,7 @@ class UserSimulator:
         if probe is not None:
             text: str = probe.text
             probe_id: str | None = probe.id
+            self.last_call = None
         else:
             text = self._generate(messages)
             probe_id = None
@@ -135,7 +140,7 @@ class UserSimulator:
             f"以下是到目前为止的通话内容:\n\n{transcript or '(电话刚接通)'}\n\n"
             "请按你的场景设定,回复对方的最新一句话。只输出你要说的话。"
         )
-        return llm_client.chat(
+        result = llm_client.chat_with_usage(
             self.model,
             [{"role": "system", "content": system},
              {"role": "user", "content": user_msg}],
@@ -143,6 +148,8 @@ class UserSimulator:
             reasoning_effort=self.reasoning_effort,
             api_base=self.api_base, api_key=self.api_key,
         )
+        self.last_call = call_info(result)
+        return result.text
 
     @staticmethod
     def _format(messages: list[TraceMessage]) -> str:

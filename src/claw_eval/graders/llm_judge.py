@@ -9,6 +9,7 @@ import re
 from dataclasses import dataclass
 
 from ..runner import llm_client
+from ..usage import call_info
 
 _JUDGE_SYSTEM = """\
 你是一位严格、公正的对话质量评委。你会拿到一段「站长 ↔ 骑手」的通话记录,
@@ -40,6 +41,9 @@ class JudgeResult:
     score: float
     reasoning: str = ""
     evidence_turn: int | None = None
+    # 这次评委调用的用量/路由信息(call_info 形状);LLMJudge 被 batch 多线程
+    # 共享,不能存在实例属性上,只能随结果带回。
+    llm_call: dict | None = None
 
 
 class LLMJudge:
@@ -65,10 +69,13 @@ class LLMJudge:
                 conversation=conversation,
             )},
         ]
-        raw = llm_client.chat(self.model, messages, self.temperature,
-                              reasoning_effort=self.reasoning_effort,
-                              api_base=self.api_base, api_key=self.api_key)
-        return self._parse(raw)
+        result = llm_client.chat_with_usage(
+            self.model, messages, self.temperature,
+            reasoning_effort=self.reasoning_effort,
+            api_base=self.api_base, api_key=self.api_key)
+        parsed = self._parse(result.text)
+        parsed.llm_call = call_info(result)
+        return parsed
 
     @staticmethod
     def _parse(raw: str) -> JudgeResult:

@@ -11,7 +11,10 @@ from pydantic import BaseModel, Field
 
 
 class ExperimentManifest(BaseModel):
-    schema_version: int = 1
+    # v2: models.* 追加 provider/api_key_env/family/pricing(见 _model_manifest)。
+    # 旧的 schema 1 manifest(缺这些字段)仍能正常 load —— models 是自由字典,
+    # pydantic 不会因为少了这几个 key 就校验失败。
+    schema_version: int = 2
     run_id: str
     task_id: str
     created_at: str
@@ -73,14 +76,26 @@ def source_hash(repo_root: str | Path) -> str:
 
 def _model_manifest(cfg: dict) -> dict[str, dict[str, Any]]:
     # Provider credentials are deliberately excluded. Only evaluation-affecting
-    # model parameters are persisted.
+    # model parameters are persisted. step_config() 惰性 import(execution 包
+    # 反过来会 import experiment 包,顶层 import 会成环)只用来复算 sut/simulator/
+    # judge 各自实际路由到的网关(base_url)/api_key 环境变量名/family —— 语义
+    # 与 run_one_trial()/make_judge() 实际调用时完全一致,api_key 本身不落盘。
+    from ..execution.runtime import step_config
+
     out = {}
-    for role in ("sut", "simulator", "judge"):
+    for role, fallback in (("sut", "sut"), ("simulator", "simulator"),
+                           ("judge", "judge")):
         value = cfg.get(role, {})
-        out[role] = {
+        entry: dict[str, Any] = {
             key: value.get(key) for key in
             ("model", "temperature", "reasoning_effort") if key in value
         }
+        resolved = step_config(cfg, role, fallback=fallback)
+        entry["provider"] = resolved.get("api_base")
+        entry["api_key_env"] = resolved.get("api_key_env")
+        entry["family"] = resolved.get("family")
+        entry["pricing"] = value.get("pricing")
+        out[role] = entry
     return out
 
 

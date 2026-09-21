@@ -19,6 +19,7 @@ from ..models.task import TaskDefinition
 from ..runner import llm_client
 from ..runner.dialogue_loop import run_dialogue
 from ..runner.trace_io import load_trace
+from ..usage import summarize_calls
 
 
 def load_models_config(repo_root: Path, path: str | None = None) -> dict[str, Any]:
@@ -139,10 +140,33 @@ def make_judge(cfg: dict[str, Any]) -> LLMJudge:
                     api_base=value["api_base"], api_key=value["api_key"])
 
 
+class _JudgeCallRecorder:
+    """按 case 包一层评委,收集每次 evaluate 带回的 llm_call。
+
+    评委实例被 batch 多线程共享,用量不能记在它身上;在这里包一层,
+    各任务的 grader.py 不必改动就能拿到本 case 的评委用量。
+    """
+
+    def __init__(self, judge: Any):
+        self._judge = judge
+        self.calls: list[dict] = []
+
+    def evaluate(self, *args: Any, **kwargs: Any) -> Any:
+        result = self._judge.evaluate(*args, **kwargs)
+        self.calls.append(getattr(result, "llm_call", None) or {
+            "usage": None, "model_id": None, "attempts": None, "latency_ms": None})
+        return result
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._judge, name)
+
+
 def grade_trace(trace_path: Path, task: TaskDefinition, rubrics: list[Any],
                 judge: Any, repo_root: Path):
     _start, messages, _end = load_trace(trace_path)
-    result = get_grader(task.task_dir).grade(messages, task, rubrics, judge)
+    recorder = _JudgeCallRecorder(judge) if judge is not None else None
+    result = get_grader(task.task_dir).grade(messages, task, rubrics, recorder)
+    result.judge_usage = summarize_calls(recorder.calls) if recorder and recorder.calls else None
     resolved = trace_path.resolve()
     try:
         result.trace_path = str(resolved.relative_to(repo_root))

@@ -971,6 +971,53 @@ def meta_eval_cmd(
                        f"  {d['comment']}")
 
 
+@app.command()
+def cost(run: str = typer.Option(..., help="run_id 或 traces/ 下的目录路径"),
+         config: str = typer.Option(
+             None, help="models 配置 yaml;manifest 没有 pricing 时用它兜底"),
+         out: str = typer.Option(
+             "", help="JSON 输出路径(默认 reports/cost_<run_id>.json)")):
+    """汇总一个 run 的 SUT / 用户模拟器 / 评委 token 用量与预估花费。
+
+    价格优先取该 run manifest.json 里各角色的 pricing 块(跑批时的实际配置);
+    manifest 没有(或都没配 pricing)则退回 --config 指定的(或默认)models.yaml。
+    """
+    from .experiment.cost import summarize_run_cost
+    from .experiment.manifest import load_manifest
+
+    def _resolve(name: str) -> Path:
+        p = Path(name)
+        return p if p.is_dir() else _ROOT / "traces" / name
+
+    run_dir = _resolve(run)
+    if not run_dir.exists():
+        typer.echo(f"[error] run 目录不存在: {run_dir}")
+        raise typer.Exit(1)
+
+    manifest_path = run_dir / "manifest.json"
+    pricing_source = f"config:{config or 'configs/models.yaml(默认)'}"
+    cfg = None
+    if manifest_path.exists():
+        manifest = load_manifest(manifest_path)
+        if any((role_cfg or {}).get("pricing")
+              for role_cfg in manifest.models.values()):
+            cfg = manifest.models
+            pricing_source = f"manifest:{manifest_path}"
+    if cfg is None:
+        cfg = _load_models_cfg(config)
+
+    summary = summarize_run_cost(run_dir, cfg)
+    summary["pricing_source"] = pricing_source
+
+    typer.echo(json.dumps(summary, ensure_ascii=False, indent=2))
+
+    out_path = Path(out) if out else _ROOT / "reports" / f"cost_{run_dir.name}.json"
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(summary, ensure_ascii=False, indent=2),
+                        encoding="utf-8")
+    typer.echo(f"\nJSON → {out_path}")
+
+
 def main() -> None:
     app()
 

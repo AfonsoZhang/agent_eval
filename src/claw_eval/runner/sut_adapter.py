@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 from ..models.trace import TraceMessage
+from ..usage import call_info
 from . import llm_client
 
 
@@ -21,6 +22,9 @@ class SUTAdapter:
         self.reasoning_effort = reasoning_effort
         self.api_base = api_base
         self.api_key = api_key
+        # 最近一次 LLM 调用的用量/路由信息(call_info 形状),每个对话各自
+        # 持有一个 SUTAdapter 实例,写 trace 时直接读这个属性即可。
+        self.last_call: dict | None = None
 
     def respond(self, messages: list[TraceMessage]) -> str:
         """根据对话历史生成站长的下一句话。"""
@@ -30,13 +34,16 @@ class SUTAdapter:
         for m in messages:
             # user=骑手, assistant=站长(SUT 自己历史发言)
             chat_messages.append({"role": m.role, "content": m.text})
-        return llm_client.chat(self.model, chat_messages, self.temperature,
-                               reasoning_effort=self.reasoning_effort,
-                               api_base=self.api_base, api_key=self.api_key)
+        result = llm_client.chat_with_usage(
+            self.model, chat_messages, self.temperature,
+            reasoning_effort=self.reasoning_effort,
+            api_base=self.api_base, api_key=self.api_key)
+        self.last_call = call_info(result)
+        return result.text
 
     def open_call(self) -> str:
         """外呼接通后由 SUT 主动说第一句话。"""
-        return llm_client.chat(
+        result = llm_client.chat_with_usage(
             self.model,
             [
                 {"role": "system", "content": self.system_prompt},
@@ -52,3 +59,5 @@ class SUTAdapter:
             reasoning_effort=self.reasoning_effort,
             api_base=self.api_base, api_key=self.api_key,
         )
+        self.last_call = call_info(result)
+        return result.text

@@ -2,8 +2,8 @@
 
 覆盖:
 1. step_config 的优先级(step > fallback 角色 > 顶层 provider)+ key 解析 + family 透传。
-2. run_dialogue 把 sut/simulator 各自的 endpoint 传到各自的 llm_client.chat 调用。
-3. LLMJudge 把自己的 endpoint 传到 chat 调用。
+2. run_dialogue 把 sut/simulator 各自的 endpoint 传到各自的 llm_client.chat_with_usage 调用。
+3. LLMJudge 把自己的 endpoint 传到 chat_with_usage 调用。
 4. llm_client.chat 在传入 per-call api_base 时仍会补 openai/ 前缀,并透传 api_key。
 5. 抽取器函数(以 extract_rubrics 为例)把 api_base/api_key 转发给 llm_client.chat。
 """
@@ -18,6 +18,7 @@ from claw_eval.models.persona import Persona
 from claw_eval.models.task import TaskDefinition
 from claw_eval.rubric.extractor import extract_rubrics
 from claw_eval.runner import dialogue_loop
+from claw_eval.runner.llm_client import ChatResult
 
 
 # ============================ 1. step_config ============================
@@ -122,17 +123,18 @@ def test_run_dialogue_routes_sut_and_simulator_to_their_own_endpoint(
         tmp_path, monkeypatch):
     calls: list[dict] = []
 
-    def fake_chat(model, messages, temperature=0.7, **kwargs):
+    def fake_chat_with_usage(model, messages, temperature=0.7, **kwargs):
         calls.append({
             "model": model,
             "api_base": kwargs.get("api_base"),
             "api_key": kwargs.get("api_key"),
         })
-        if model == "sim-model":
-            return "好的，明白了。[DONE]"
-        return "你好，我是站长。"
+        text = "好的，明白了。[DONE]" if model == "sim-model" else "你好，我是站长。"
+        return ChatResult(text=text, usage=None, model_id=model,
+                          attempts=1, latency_ms=0)
 
-    monkeypatch.setattr("claw_eval.runner.llm_client.chat", fake_chat)
+    monkeypatch.setattr("claw_eval.runner.llm_client.chat_with_usage",
+                        fake_chat_with_usage)
 
     task = TaskDefinition(task_id="demo", prompt="你好")
     persona = Persona(
@@ -164,12 +166,15 @@ def test_run_dialogue_defaults_endpoints_to_none_when_not_passed(
         tmp_path, monkeypatch):
     calls: list[dict] = []
 
-    def fake_chat(model, messages, temperature=0.7, **kwargs):
+    def fake_chat_with_usage(model, messages, temperature=0.7, **kwargs):
         calls.append({"api_base": kwargs.get("api_base"),
                       "api_key": kwargs.get("api_key")})
-        return "好的[DONE]" if model == "sim-model" else "你好"
+        text = "好的[DONE]" if model == "sim-model" else "你好"
+        return ChatResult(text=text, usage=None, model_id=model,
+                          attempts=1, latency_ms=0)
 
-    monkeypatch.setattr("claw_eval.runner.llm_client.chat", fake_chat)
+    monkeypatch.setattr("claw_eval.runner.llm_client.chat_with_usage",
+                        fake_chat_with_usage)
 
     task = TaskDefinition(task_id="demo", prompt="你好")
     persona = Persona(
@@ -189,13 +194,16 @@ def test_run_dialogue_defaults_endpoints_to_none_when_not_passed(
 def test_llm_judge_passes_its_own_endpoint(monkeypatch):
     captured = {}
 
-    def fake_chat(model, messages, temperature=0.0, **kwargs):
+    def fake_chat_with_usage(model, messages, temperature=0.0, **kwargs):
         captured["model"] = model
         captured["api_base"] = kwargs.get("api_base")
         captured["api_key"] = kwargs.get("api_key")
-        return '{"score": 1.0, "reasoning": "ok", "evidence_turn_id": 2}'
+        return ChatResult(
+            text='{"score": 1.0, "reasoning": "ok", "evidence_turn_id": 2}',
+            usage=None, model_id=model, attempts=1, latency_ms=0)
 
-    monkeypatch.setattr("claw_eval.graders.llm_judge.llm_client.chat", fake_chat)
+    monkeypatch.setattr("claw_eval.graders.llm_judge.llm_client.chat_with_usage",
+                        fake_chat_with_usage)
 
     judge = LLMJudge("judge-model", api_base="https://judge.example.com",
                      api_key="judge-key")

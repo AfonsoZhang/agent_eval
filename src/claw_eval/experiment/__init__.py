@@ -1,5 +1,6 @@
 """Reproducible experiment manifests."""
 
+from .cost import summarize_run_cost, usage_cost
 from .manifest import (
     ExperimentManifest, build_manifest, load_manifest, save_manifest,
     validate_resume_manifest,
@@ -16,4 +17,5 @@ __all__ = [
     "benjamini_hochberg", "cluster_paired_bootstrap", "paired_bootstrap_delta",
     "wilson_interval",
     "atomic_write_json", "append_jsonl", "load_jsonl", "rewrite_jsonl",
+    "summarize_run_cost", "usage_cost",
 ]
