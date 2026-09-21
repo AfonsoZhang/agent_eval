@@ -240,6 +240,7 @@ def test_judge_result_has_llm_call(monkeypatch):
     assert result.llm_call == {
         "usage": {"prompt_tokens": 30, "completion_tokens": 8, "total_tokens": 38},
         "model_id": "judge-model", "attempts": 1, "latency_ms": 7,
+        "cache_hit": False,
     }
 
 

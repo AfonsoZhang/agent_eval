@@ -33,12 +33,19 @@ def summarize_calls(calls: list[dict | None]) -> dict:
 
     calls_with_usage < calls 说明部分调用的用量未知(usage 缺失或调用失败),
     token 合计只覆盖已知部分,不臆造。
+
+    cache_hit=True 的调用(#3 评委缓存命中,没花钱)不计入 calls /
+    calls_with_usage,单独计进 cache_hits;它们本来 usage=None、attempts=0,
+    所以 token/attempts 合计不受影响,model_ids 仍把它们算进去(汇报「用了
+    哪些模型」不该因为这次命中缓存就漏掉)。
     """
     present = [c for c in calls if c is not None]
-    with_usage = [c for c in present if c.get("usage")]
+    billed = [c for c in present if not c.get("cache_hit")]
+    with_usage = [c for c in billed if c.get("usage")]
     summary: dict[str, Any] = {
-        "calls": len(present),
+        "calls": len(billed),
         "calls_with_usage": len(with_usage),
+        "cache_hits": sum(1 for c in present if c.get("cache_hit")),
         "attempts": sum(c.get("attempts", 0) or 0 for c in present),
         "model_ids": sorted({c["model_id"] for c in present if c.get("model_id")}),
     }

@@ -21,6 +21,7 @@ class BatchRunRequest(BaseModel):
     personas: str = ""
     config: str | None = None
     no_judge: bool = False
+    no_judge_cache: bool = False
     concurrency: int = Field(default=0, ge=0)
     batch_size: int = Field(default=0, ge=0)
     strategy: Literal["static", "coverage-ucb"] = "static"
@@ -50,6 +51,7 @@ class BatchRunRequest(BaseModel):
             "total": self.total,
             "config": self.config,
             "no_judge": self.no_judge,
+            "no_judge_cache": self.no_judge_cache,
             "concurrency": self.concurrency,
             "batch_size": self.batch_size,
             "strategy": self.strategy,
@@ -104,7 +106,8 @@ def execute_batch(
     from .planning import prepare_batch_plan
     from .progress import ExecutionEvent, emit_progress
     from .runtime import (
-        configure_provider, load_models_config, make_judge, run_one_trial,
+        configure_provider, default_judge_cache_dir, load_models_config,
+        make_judge, run_one_trial,
     )
     from .session import (
         finish_run_history, initialize_run_session, start_run_history,
@@ -123,7 +126,9 @@ def execute_batch(
     warning = configure_provider(cfg)
     if warning:
         output(f"[warning] {warning}")
-    judge = None if request.no_judge else make_judge(cfg)
+    judge_cache_dir = (None if request.no_judge_cache
+                       else default_judge_cache_dir(repo_root))
+    judge = None if request.no_judge else make_judge(cfg, cache_dir=judge_cache_dir)
     workers = request.concurrency or int(cfg.get("concurrency", 4))
     wave_size = request.batch_size or workers
     if wave_size <= 0:

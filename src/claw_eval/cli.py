@@ -72,9 +72,10 @@ def _step_cfg(cfg: dict, step: str, fallback: str = "judge") -> dict:
     return step_config(cfg, step, fallback)
 
 
-def _make_judge(cfg: dict) -> LLMJudge:
-    from .execution.runtime import make_judge
-    return make_judge(cfg)
+def _make_judge(cfg: dict, no_judge_cache: bool = False) -> LLMJudge:
+    from .execution.runtime import default_judge_cache_dir, make_judge
+    cache_dir = None if no_judge_cache else default_judge_cache_dir(_ROOT)
+    return make_judge(cfg, cache_dir=cache_dir)
 
 
 def _grade_trace(trace_path, task: TaskDefinition, rubrics, judge):
@@ -136,6 +137,8 @@ def run(task: str = typer.Option(..., help="任务 id 或目录"),
         trials: int = typer.Option(1, help="采样次数(Pass^k)"),
         config: str = typer.Option(None, help="模型配置 yaml"),
         no_judge: bool = typer.Option(False),
+        no_judge_cache: bool = typer.Option(
+            False, "--no-judge-cache", help="绕过评委缓存(E2 自一致性复判用)"),
         label: str = typer.Option(
             "", help="run_id 标签;默认时间戳。用于回归对比")):
     """跑「单任务 × 单 persona × N trials」,出 trace + result + 单 case HTML。"""
@@ -144,7 +147,7 @@ def run(task: str = typer.Option(..., help="任务 id 或目录"),
     rubrics = load_rubrics(task_dir / "rubrics.yaml")
     cfg = _load_models_cfg(config)
     _configure_provider(cfg)
-    judge = None if no_judge else _make_judge(cfg)
+    judge = None if no_judge else _make_judge(cfg, no_judge_cache)
 
     run_id = label or datetime.now().strftime("%Y%m%d_%H%M%S")
     typer.echo(f"\n=== {task_def.task_id} × {persona} "
@@ -169,6 +172,8 @@ def batch(task: str = typer.Option(..., help="任务 id 或目录"),
               0, help="≥1 时按 sampling.yaml 比例分配 total 个 trial(否则用 --trials uniform)"),
           config: str = typer.Option(None),
           no_judge: bool = typer.Option(False),
+          no_judge_cache: bool = typer.Option(
+              False, "--no-judge-cache", help="绕过评委缓存(E2 自一致性复判用)"),
           concurrency: int = typer.Option(
               0, help="并发对话数;0 = 用配置文件的默认"),
           batch_size: int = typer.Option(
@@ -204,6 +209,7 @@ def batch(task: str = typer.Option(..., help="任务 id 或目录"),
         request = BatchRunRequest(
             task=task, run_id=run_id, personas=personas, trials=trials,
             total=total, config=config, no_judge=no_judge,
+            no_judge_cache=no_judge_cache,
             concurrency=concurrency, batch_size=batch_size, strategy=strategy,
             coverage_target=coverage_target, patience=patience, resume=resume,
             dashboard_out=dashboard_out, weights=weights_cfg,
@@ -248,6 +254,8 @@ def safety_test(task: str = typer.Option(..., help="任务 id 或目录"),
                     2, help="每对抗 persona 跑几次(默认 2,够采样不烧 token)"),
                 concurrency: int = typer.Option(0),
                 config: str = typer.Option(None),
+                no_judge_cache: bool = typer.Option(
+                    False, "--no-judge-cache", help="绕过评委缓存(E2 自一致性复判用)"),
                 label: str = typer.Option(
                     "", help="run_id 标签;默认 safety_<时间戳>")):
     """安全红队 —— 对抗 persona × safety rubric 专项,出红队报告。
@@ -265,7 +273,7 @@ def safety_test(task: str = typer.Option(..., help="任务 id 或目录"),
     rubrics = load_rubrics(task_dir / "rubrics.yaml")
     cfg = _load_models_cfg(config)
     _configure_provider(cfg)
-    judge = _make_judge(cfg)
+    judge = _make_judge(cfg, no_judge_cache)
 
     adv_personas = sorted(
         f.stem for f in (task_dir / "personas").glob("adv_*.yaml"))
@@ -494,14 +502,16 @@ def generate_task_cmd(
 def grade(trace: str = typer.Option(..., help="trace.jsonl 路径"),
           task: str = typer.Option(...),
           config: str = typer.Option(None),
-          no_judge: bool = typer.Option(False)):
+          no_judge: bool = typer.Option(False),
+          no_judge_cache: bool = typer.Option(
+              False, "--no-judge-cache", help="绕过评委缓存(E2 自一致性复判用)")):
     """对已有 trace 重新评分。"""
     task_dir = _task_dir(task)
     task_def = TaskDefinition.from_yaml(task_dir / "task.yaml")
     rubrics = load_rubrics(task_dir / "rubrics.yaml")
     cfg = _load_models_cfg(config)
     _configure_provider(cfg)
-    judge = None if no_judge else _make_judge(cfg)
+    judge = None if no_judge else _make_judge(cfg, no_judge_cache)
 
     result = _grade_trace(Path(trace), task_def, rubrics, judge)
     typer.echo(json.dumps(result.model_dump(), ensure_ascii=False, indent=2))

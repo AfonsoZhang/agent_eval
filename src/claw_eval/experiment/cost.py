@@ -24,9 +24,9 @@ from typing import Any
 
 from ..runner.trace_io import load_trace
 
-_SUMMARY_KEYS = ("calls", "calls_with_usage", "prompt_tokens", "completion_tokens",
-                 "total_tokens", "reasoning_tokens", "cached_prompt_tokens",
-                 "attempts")
+_SUMMARY_KEYS = ("calls", "calls_with_usage", "cache_hits", "prompt_tokens",
+                 "completion_tokens", "total_tokens", "reasoning_tokens",
+                 "cached_prompt_tokens", "attempts")
 
 
 def usage_cost(summary: dict | None, pricing: dict | None) -> dict[str, Any]:

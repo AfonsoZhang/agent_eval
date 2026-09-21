@@ -134,10 +134,17 @@ def step_endpoint_warnings(cfg: dict[str, Any]) -> list[str]:
     return warnings
 
 
-def make_judge(cfg: dict[str, Any]) -> LLMJudge:
+def default_judge_cache_dir(repo_root: Path) -> Path:
+    """评委缓存(#3)的默认落盘位置 —— 调用方决定要不要传(None = 不缓存)。"""
+    return repo_root / ".cache" / "judge"
+
+
+def make_judge(cfg: dict[str, Any],
+              cache_dir: str | Path | None = None) -> LLMJudge:
     value = step_config(cfg, "judge")
     return LLMJudge(value["model"], value["temperature"], value["reasoning_effort"],
-                    api_base=value["api_base"], api_key=value["api_key"])
+                    api_base=value["api_base"], api_key=value["api_key"],
+                    cache_dir=cache_dir)
 
 
 class _JudgeCallRecorder:
