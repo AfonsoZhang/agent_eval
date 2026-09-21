@@ -3,7 +3,8 @@ from __future__ import annotations
 
 import math
 import random
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from typing import Any
 
 
 def wilson_interval(successes: int, total: int,
@@ -41,6 +42,74 @@ def paired_bootstrap_delta(old: Sequence[float], new: Sequence[float],
     lo = boot[max(0, min(samples - 1, math.floor(tail * samples)))]
     hi = boot[max(0, min(samples - 1, math.ceil((1 - tail) * samples) - 1))]
     return sum(deltas) / len(deltas), lo, hi
+
+
+def cluster_paired_bootstrap(deltas_by_cluster: Mapping[str, Sequence[float]],
+                             samples: int = 2000, seed: int = 20260920,
+                             confidence: float = 0.95) -> dict[str, Any]:
+    """Paired, cluster-resampled bootstrap over per-cluster deltas.
+
+    ``deltas_by_cluster`` maps a cluster id (e.g. persona/script) to the list
+    of paired (new - old) deltas observed within that cluster. Each bootstrap
+    replicate resamples clusters **with replacement** (one draw per observed
+    cluster) and pools every delta belonging to the drawn clusters into a
+    single statistic: the mean of that pooled list. This keeps the resampling
+    unit at the cluster level (respecting within-cluster correlation) while
+    still weighting the final statistic by the number of pairs, matching how
+    the point estimate (the pooled mean over all pairs) is computed.
+
+    Returns a dict with ``point`` (pooled mean over all pairs), ``ci_low``,
+    ``ci_high`` (percentile bootstrap CI, same indexing convention as
+    :func:`paired_bootstrap_delta`), ``p_value`` (two-sided, via the
+    null-shifted method — ``None`` when the bootstrap distribution is
+    degenerate), ``n_pairs``, ``n_clusters`` and ``degenerate``.
+    """
+    if not deltas_by_cluster:
+        raise ValueError("deltas_by_cluster must be non-empty")
+    if samples <= 0:
+        raise ValueError("samples must be positive")
+    if not 0 < confidence < 1:
+        raise ValueError("confidence must be between zero and one")
+
+    clusters = list(deltas_by_cluster.keys())
+    cluster_deltas = [list(deltas_by_cluster[c]) for c in clusters]
+    all_deltas = [d for group in cluster_deltas for d in group]
+    if not all_deltas:
+        raise ValueError("deltas_by_cluster must contain at least one delta")
+
+    n_pairs = len(all_deltas)
+    n_clusters = len(clusters)
+    point = sum(all_deltas) / n_pairs
+
+    rng = random.Random(seed)
+    boot_stats: list[float] = []
+    for _ in range(samples):
+        pooled: list[float] = []
+        for _ in range(n_clusters):
+            pooled.extend(cluster_deltas[rng.randrange(n_clusters)])
+        boot_stats.append(sum(pooled) / len(pooled) if pooled else 0.0)
+
+    boot_sorted = sorted(boot_stats)
+    tail = (1 - confidence) / 2
+    lo = boot_sorted[max(0, min(samples - 1, math.floor(tail * samples)))]
+    hi = boot_sorted[max(0, min(samples - 1, math.ceil((1 - tail) * samples) - 1))]
+
+    degenerate = all(abs(s - boot_stats[0]) < 1e-12 for s in boot_stats)
+    if degenerate:
+        p_value = None
+    else:
+        count = sum(1 for s in boot_stats if abs(s - point) >= abs(point))
+        p_value = (1 + count) / (samples + 1)
+
+    return {
+        "point": point,
+        "ci_low": lo,
+        "ci_high": hi,
+        "p_value": p_value,
+        "n_pairs": n_pairs,
+        "n_clusters": n_clusters,
+        "degenerate": degenerate,
+    }
 
 
 def benjamini_hochberg(p_values: Sequence[float]) -> list[float]:
