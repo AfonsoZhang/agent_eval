@@ -81,7 +81,9 @@ def parse_flow_output(text: str) -> FlowDiagram:
 def extract_flow(task_prompt: str, judge_model: str,
                  reasoning_effort: str = "medium",
                  temperature: float = 0.0,
-                 max_attempts: int = 3) -> FlowDiagram:
+                 max_attempts: int = 3,
+                 api_base: str | None = None,
+                 api_key: str | None = None) -> FlowDiagram:
     """调 LLM 抽 flow.yaml，失败自动重试。"""
     system, user = build_prompt(task_prompt)
     messages = [
@@ -96,6 +98,8 @@ def extract_flow(task_prompt: str, judge_model: str,
             temperature=temperature,
             reasoning_effort=reasoning_effort,
             max_tokens=4000,
+            api_base=api_base,
+            api_key=api_key,
         )
         try:
             return parse_flow_output(response)

@@ -46,10 +46,13 @@ class LLMJudge:
     """调用一个(更强的)模型当评委,温度 0(尽量确定性)。"""
 
     def __init__(self, model: str, temperature: float = 0.0,
-                 reasoning_effort: str | None = None):
+                 reasoning_effort: str | None = None,
+                 api_base: str | None = None, api_key: str | None = None):
         self.model = model
         self.temperature = temperature
         self.reasoning_effort = reasoning_effort
+        self.api_base = api_base
+        self.api_key = api_key
 
     def evaluate(self, check: str, conversation: str,
                  trigger: str = "") -> JudgeResult:
@@ -63,7 +66,8 @@ class LLMJudge:
             )},
         ]
         raw = llm_client.chat(self.model, messages, self.temperature,
-                              reasoning_effort=self.reasoning_effort)
+                              reasoning_effort=self.reasoning_effort,
+                              api_base=self.api_base, api_key=self.api_key)
         return self._parse(raw)
 
     @staticmethod

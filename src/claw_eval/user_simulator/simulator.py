@@ -64,11 +64,14 @@ class UserSimulator:
     """场景驱动(v2)或状态机驱动(v1)的模拟用户。"""
 
     def __init__(self, model: str, persona: Persona, temperature: float = 0.7,
-                 reasoning_effort: str | None = None, seed: int = 0):
+                 reasoning_effort: str | None = None, seed: int = 0,
+                 api_base: str | None = None, api_key: str | None = None):
         self.model = model
         self.persona = persona
         self.temperature = temperature
         self.reasoning_effort = reasoning_effort
+        self.api_base = api_base
+        self.api_key = api_key
         self._rng = random.Random(seed)
         self._v2 = persona.is_v2
         self.sm = None if self._v2 else StateMachine(persona, rng=self._rng)
@@ -138,6 +141,7 @@ class UserSimulator:
              {"role": "user", "content": user_msg}],
             self.temperature,
             reasoning_effort=self.reasoning_effort,
+            api_base=self.api_base, api_key=self.api_key,
         )
 
     @staticmethod

@@ -193,7 +193,9 @@ def extract_scripts(task_prompt: str, flow: FlowDiagram,
                     variables: dict | None = None,
                     reasoning_effort: str = "medium",
                     temperature: float = 0.0,
-                    max_attempts: int = 3) -> ExtractedScriptSet:
+                    max_attempts: int = 3,
+                    api_base: str | None = None,
+                    api_key: str | None = None) -> ExtractedScriptSet:
     system, user = build_prompt(task_prompt, flow, variables)
     messages = [
         {"role": "system", "content": system},
@@ -207,6 +209,8 @@ def extract_scripts(task_prompt: str, flow: FlowDiagram,
             temperature=temperature,
             reasoning_effort=reasoning_effort,
             max_tokens=12000,
+            api_base=api_base,
+            api_key=api_key,
         )
         try:
             scripts = parse_scripts_output(response, flow)
@@ -276,6 +280,8 @@ def extract_personas_with_coverage(task, judge_model, personalities_dir,
         reasoning_effort=kwargs.get("reasoning_effort", "medium"),
         temperature=kwargs.get("temperature", 0.0),
         max_attempts=kwargs.get("max_attempts", 3),
+        api_base=kwargs.get("api_base"),
+        api_key=kwargs.get("api_key"),
     )
 
     class _Compat:

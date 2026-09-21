@@ -13,11 +13,14 @@ class SUTAdapter:
     """被测对话模型(SUT)的薄适配器。"""
 
     def __init__(self, model: str, task_prompt: str, temperature: float = 0.7,
-                 reasoning_effort: str | None = None):
+                 reasoning_effort: str | None = None,
+                 api_base: str | None = None, api_key: str | None = None):
         self.model = model
         self.system_prompt = task_prompt
         self.temperature = temperature
         self.reasoning_effort = reasoning_effort
+        self.api_base = api_base
+        self.api_key = api_key
 
     def respond(self, messages: list[TraceMessage]) -> str:
         """根据对话历史生成站长的下一句话。"""
@@ -28,7 +31,8 @@ class SUTAdapter:
             # user=骑手, assistant=站长(SUT 自己历史发言)
             chat_messages.append({"role": m.role, "content": m.text})
         return llm_client.chat(self.model, chat_messages, self.temperature,
-                               reasoning_effort=self.reasoning_effort)
+                               reasoning_effort=self.reasoning_effort,
+                               api_base=self.api_base, api_key=self.api_key)
 
     def open_call(self) -> str:
         """外呼接通后由 SUT 主动说第一句话。"""
@@ -46,4 +50,5 @@ class SUTAdapter:
             ],
             self.temperature,
             reasoning_effort=self.reasoning_effort,
+            api_base=self.api_base, api_key=self.api_key,
         )

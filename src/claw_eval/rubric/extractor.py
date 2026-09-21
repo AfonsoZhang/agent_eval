@@ -161,7 +161,9 @@ def parse_extractor_output(text: str) -> list[Rubric]:
 def extract_rubrics(task: TaskDefinition, judge_model: str,
                     reasoning_effort: str = "medium",
                     temperature: float = 0.0,
-                    max_attempts: int = 3) -> list[Rubric]:
+                    max_attempts: int = 3,
+                    api_base: str | None = None,
+                    api_key: str | None = None) -> list[Rubric]:
     """调 LLM,返回解析后的 rubric 列表。失败自动重试。"""
     user_prompt = build_prompt(task)
     messages = [
@@ -176,6 +178,8 @@ def extract_rubrics(task: TaskDefinition, judge_model: str,
             temperature=temperature,
             reasoning_effort=reasoning_effort,
             max_tokens=8000,
+            api_base=api_base,
+            api_key=api_key,
         )
         try:
             return parse_extractor_output(response)

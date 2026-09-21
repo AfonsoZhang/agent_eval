@@ -20,7 +20,11 @@ def run_dialogue(task: TaskDefinition, persona: Persona,
                  simulator_temperature: float = 0.7,
                  sut_reasoning_effort: str | None = None,
                  simulator_reasoning_effort: str | None = None,
-                 simulator_seed: int = 0) -> Path:
+                 simulator_seed: int = 0,
+                 sut_api_base: str | None = None,
+                 sut_api_key: str | None = None,
+                 simulator_api_base: str | None = None,
+                 simulator_api_key: str | None = None) -> Path:
     """跑一通电话,trace 落盘,返回 trace 路径。
 
     外呼接通后由 SUT 主动说开场白；之后每轮为用户回应 → SUT 回应。
@@ -28,13 +32,18 @@ def run_dialogue(task: TaskDefinition, persona: Persona,
     然后结束。
 
     simulator_seed:用户模拟器掷骰(噪音命中)用的种子,保证可复现。
+    sut_api_base/sut_api_key、simulator_api_base/simulator_api_key:
+    SUT / 用户模拟器各自的网关覆盖(不同厂商),None 时退回全局默认网关。
     """
     trace_path = Path(trace_path)
     sut = SUTAdapter(sut_model, task.rendered_prompt(),
-                     sut_temperature, sut_reasoning_effort)
+                     sut_temperature, sut_reasoning_effort,
+                     api_base=sut_api_base, api_key=sut_api_key)
     simulator = UserSimulator(simulator_model, persona,
                               simulator_temperature, simulator_reasoning_effort,
-                              seed=simulator_seed)
+                              seed=simulator_seed,
+                              api_base=simulator_api_base,
+                              api_key=simulator_api_key)
 
     messages: list[TraceMessage] = []
     turn = 0

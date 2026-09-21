@@ -162,7 +162,9 @@ def generate_recommendation(task: TaskDefinition,
                             rubric_check: str = "",
                             rubric_weight: float = 0.0,
                             reasoning_effort: str = "medium",
-                            max_attempts: int = 2) -> dict:
+                            max_attempts: int = 2,
+                            api_base: str | None = None,
+                            api_key: str | None = None) -> dict:
     """调 LLM 产单条建议(只针对一条弱 rubric)。"""
     user = (
         _USER_TEMPLATE
@@ -188,6 +190,8 @@ def generate_recommendation(task: TaskDefinition,
             temperature=0.0,
             reasoning_effort=reasoning_effort,
             max_tokens=6000,                 # 兼顾 reasoning 与完整 YAML 正文
+            api_base=api_base,
+            api_key=api_key,
         )
         try:
             parsed = _parse_recommendation(response)
@@ -219,7 +223,9 @@ def build_recommendations(task: TaskDefinition,
                           rubrics: list,             # list[Rubric] —— 取 check / weight
                           judge_model: str | None = None,
                           top_n: int = 5,
-                          reasoning_effort: str = "medium") -> list[dict]:
+                          reasoning_effort: str = "medium",
+                          api_base: str | None = None,
+                          api_key: str | None = None) -> list[dict]:
     """聚合 + 可选 LLM,产出完整推荐列表。
 
     judge_model=None 时只出聚合数据(无 suggested_prompt_change),便于离线分析。
@@ -244,6 +250,7 @@ def build_recommendations(task: TaskDefinition,
                     task, w, samples, judge_model,
                     rubric_check=check_text, rubric_weight=weight,
                     reasoning_effort=reasoning_effort,
+                    api_base=api_base, api_key=api_key,
                 )
                 rec.update(llm_rec)
             except Exception as exc:  # noqa: BLE001

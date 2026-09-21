@@ -50,17 +50,23 @@ def _configure_provider(cfg: dict) -> None:
     """按 models.yaml 的 provider 段配置 LLM 网关(OpenAI 兼容)。
 
     key 寻找顺序:环境变量 → ~/.claw_eval/api_keys.yaml(UI 保存)。
+    每个步骤若自己 override 了 base_url/api_key_env 但缺 key,单独提警告
+    (全局 provider 走各调用点自己的 api_base/api_key,不受这里的全局
+    configure() 影响)。
     """
-    from .execution.runtime import configure_provider
+    from .execution.runtime import configure_provider, step_endpoint_warnings
     warning = configure_provider(cfg)
     if warning:
         typer.echo(f"[warning] {warning}")
+    for step_warning in step_endpoint_warnings(cfg):
+        typer.echo(f"[warning] {step_warning}")
 
 
 def _step_cfg(cfg: dict, step: str, fallback: str = "judge") -> dict:
     """读某步骤的模型配置;该步骤未配则 fallback 到指定角色。
 
-    返回 {"model": ..., "temperature": ..., "reasoning_effort": ...}
+    返回 {"model": ..., "temperature": ..., "reasoning_effort": ...,
+    "api_base": ..., "api_key": ..., "api_key_env": ..., "family": ...}
     """
     from .execution.runtime import step_config
     return step_config(cfg, step, fallback)
@@ -410,7 +416,9 @@ def generate_task_cmd(
     auto_vars = {k: f"<TODO {k}>" for k in auto_detect_placeholders(task_prompt)}
     try:
         llm_vars = extract_variables(task_prompt, c_var["model"],
-                                     c_var["reasoning_effort"])
+                                     c_var["reasoning_effort"],
+                                     api_base=c_var["api_base"],
+                                     api_key=c_var["api_key"])
     except Exception as exc:
         typer.echo(f"   ⚠ LLM 变量抽取失败:{exc};仅保留 placeholder")
         llm_vars = {}
@@ -420,7 +428,8 @@ def generate_task_cmd(
     # ② flow.yaml
     typer.echo(f"\n② 抽 flow.yaml({c_flow['model']})…")
     flow = extract_flow(task_prompt, c_flow["model"],
-                        reasoning_effort=c_flow["reasoning_effort"])
+                        reasoning_effort=c_flow["reasoning_effort"],
+                        api_base=c_flow["api_base"], api_key=c_flow["api_key"])
     save_flow(flow, task_dir / "flow.yaml")
     typer.echo(f"   ✓ {len(flow.nodes)} 个节点 + {len(flow.edges)} 条边")
 
@@ -441,7 +450,8 @@ def generate_task_cmd(
     from .models.task import TaskDefinition
     task_def = TaskDefinition.from_yaml(task_dir / "task.yaml")
     rubrics = extract_rubrics(task_def, c_rub["model"],
-                              reasoning_effort=c_rub["reasoning_effort"])
+                              reasoning_effort=c_rub["reasoning_effort"],
+                              api_base=c_rub["api_base"], api_key=c_rub["api_key"])
     save_rubrics(rubrics, task_dir / "rubrics.draft.yaml", include_meta=True)
     typer.echo(f"   ✓ {len(rubrics)} 条 rubric 草稿 → rubrics.draft.yaml")
 
@@ -450,7 +460,8 @@ def generate_task_cmd(
     sset = extract_scripts(
         task_def.prompt, flow, c_per["model"],
         variables=task_def.variables,
-        reasoning_effort=c_per["reasoning_effort"])
+        reasoning_effort=c_per["reasoning_effort"],
+        api_base=c_per["api_base"], api_key=c_per["api_key"])
     for s in sset.scripts:
         save_script(s, personas_draft_dir / f"{s.id}.yaml")
     typer.echo(f"   ✓ {len(sset.scripts)} 个剧本草稿 → personas_draft/")
@@ -553,7 +564,8 @@ def recommend(task: str = typer.Option(..., help="任务 id 或目录"),
     recs = build_recommendations(
         task_def, results, rubrics,
         judge_model=rec_model, top_n=top,
-        reasoning_effort=c["reasoning_effort"])
+        reasoning_effort=c["reasoning_effort"],
+        api_base=c["api_base"], api_key=c["api_key"])
 
     if not recs:
         typer.echo("✓ 没有明显弱的 rubric(全部 ≥0.8 或触发次数 <3)")
@@ -590,7 +602,8 @@ def extract_rubric_cmd(
 
     typer.echo(f"调 LLM 抽取 rubric({c['model']})…")
     rubrics = extract_rubrics(
-        task_def, c["model"], reasoning_effort=c["reasoning_effort"])
+        task_def, c["model"], reasoning_effort=c["reasoning_effort"],
+        api_base=c["api_base"], api_key=c["api_key"])
 
     out_path = task_dir / out
     save_rubrics(rubrics, out_path, include_meta=True)
@@ -666,7 +679,8 @@ def extract_personas_cmd(
     typer.echo(f"调 LLM 抽取 persona({c['model']})…")
     scripts = extract_personas(
         task_def, c["model"], _ROOT / "personalities",
-        reasoning_effort=c["reasoning_effort"])
+        reasoning_effort=c["reasoning_effort"],
+        api_base=c["api_base"], api_key=c["api_key"])
 
     out_path = task_dir / out_dir
     out_path.mkdir(parents=True, exist_ok=True)
@@ -726,7 +740,8 @@ def pipeline(task: str = typer.Option(..., help="任务 id 或目录"),
         hdr(1, f"extract-rubric({c1['model']})")
         task_def = TaskDefinition.from_yaml(task_dir / "task.yaml")
         rubrics = extract_rubrics(
-            task_def, c1["model"], reasoning_effort=c1["reasoning_effort"])
+            task_def, c1["model"], reasoning_effort=c1["reasoning_effort"],
+            api_base=c1["api_base"], api_key=c1["api_key"])
         save_rubrics(rubrics, task_dir / "rubrics.draft.yaml",
                      include_meta=True)
         typer.echo(f"✓ {len(rubrics)} 条 → rubrics.draft.yaml")
@@ -738,7 +753,8 @@ def pipeline(task: str = typer.Option(..., help="任务 id 或目录"),
         task_def = TaskDefinition.from_yaml(task_dir / "task.yaml")
         scripts = extract_personas(
             task_def, c2["model"], _ROOT / "personalities",
-            reasoning_effort=c2["reasoning_effort"])
+            reasoning_effort=c2["reasoning_effort"],
+            api_base=c2["api_base"], api_key=c2["api_key"])
         out = task_dir / "personas_draft"
         out.mkdir(parents=True, exist_ok=True)
         for s in scripts:
