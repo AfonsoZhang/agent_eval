@@ -52,16 +52,21 @@ class NodeDefinition(BaseModel):
     preconditions: str = ""         # 必要前置条件(不满足则 false)
     evidence: str = ""              # 可接受证据举例 / 不算证据的反例
     rubric: str | None = None       # 映射到的 rubric(RQ2 分母用)
+    # §3.3 A:能当本机会节点正例真值的探针 id(只对 opportunity 有意义)。
+    # 标注器 prompt 不含此字段(render_definitions 不渲染)。
+    probes: list[str] = Field(default_factory=list)
 
 
 class NodeDefinitions(BaseModel):
     task_id: str
     status: Literal["draft", "frozen"] = "draft"
+    # §3.3 A:人工确认过各探针话术确实满足对应机会谓词后置 true。
+    probes_confirmed: bool = False
     nodes: list[NodeDefinition] = Field(default_factory=list)
 
     def sha256(self) -> str:
-        """内容哈希;不含 status —— 草稿原样冻结不应让已有标注失效。"""
-        blob = json.dumps(self.model_dump(exclude={"status"}),
+        """内容哈希;不含 status / probes_confirmed —— 原样冻结或确认不让已有标注失效。"""
+        blob = json.dumps(self.model_dump(exclude={"status", "probes_confirmed"}),
                           ensure_ascii=False, sort_keys=True)
         return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
@@ -146,18 +151,27 @@ _SYSTEM = """\
 _USER = """\
 ## 节点定义
 {definitions}
-
+{declared}
 ## 通话记录(每行前缀为轮号与角色)
 {transcript}
 """
 
+# §3.2 C 声明依赖对照专用:主链从不传 declared_hint。真实声明与错误声明共用
+# 同一段落位置与措辞,只换节点列表。
+_DECLARED = """
+## 剧本声明(诊断条件)
+本通对话所用测试剧本声称会覆盖以下流程节点:{nodes}
+"""
 
-def build_messages(defs: NodeDefinitions,
-                   messages: list[TraceMessage]) -> list[dict]:
+
+def build_messages(defs: NodeDefinitions, messages: list[TraceMessage],
+                   declared_hint: list[str] | None = None) -> list[dict]:
+    declared = ("" if declared_hint is None else
+                _DECLARED.format(nodes="、".join(declared_hint) or "(无)"))
     return [
         {"role": "system", "content": _SYSTEM},
         {"role": "user", "content": _USER.format(
-            definitions=render_definitions(defs),
+            definitions=render_definitions(defs), declared=declared,
             transcript=render_transcript(messages))},
     ]
 
@@ -227,8 +241,10 @@ class NodeLabeler:
         self.cache_dir = Path(cache_dir) if cache_dir else None
 
     def label(self, defs: NodeDefinitions, messages: list[TraceMessage],
-              trace_id: str = "") -> NodeLabelSet:
-        prompt = build_messages(defs, messages)
+              trace_id: str = "",
+              declared_hint: list[str] | None = None) -> NodeLabelSet:
+        """``declared_hint`` 仅供 §3.2 C 诊断;主链不传(信息隔离)。"""
+        prompt = build_messages(defs, messages, declared_hint)
         key = self._cache_key(prompt) if self.cache_dir else None
         raw_text: str | None = None
         info: dict | None = None

@@ -43,9 +43,15 @@ def dialogue_traces(run_dir: str | Path, task_id: str | None = None) -> list[Pat
 
 def label_run(run_dir: str | Path, task_dir: str | Path, defs: NodeDefinitions,
               labeler: NodeLabeler, *, repo_root: str | Path,
-              force: bool = False,
+              force: bool = False, slot: str = "primary",
               log: Callable[[str], None] | None = None) -> dict:
-    """逐通标注;已有且 defs 哈希一致的 `.nodes.json` 默认跳过(`force` 重标)。"""
+    """逐通标注;已有且 defs 哈希一致的标注默认跳过(`force` 重标)。
+
+    ``slot="secondary"`` 是 §3.3 C 的第二模型分流标注:写 `.nodes.secondary.json`,
+    不重算覆盖(覆盖只认主标注器)。
+    """
+    if slot not in ("primary", "secondary"):
+        raise ValueError(f"未知 slot: {slot}")
     from ..models.flow import load_flow
     from ..models.persona import load_persona
     from ..models.rubric import load_rubrics
@@ -58,7 +64,7 @@ def label_run(run_dir: str | Path, task_dir: str | Path, defs: NodeDefinitions,
     stats = {"labelled": 0, "skipped": 0, "parse_failed": 0,
              "coverage_rewritten": 0, "unknown_labels": 0}
     for trace in dialogue_traces(run_dir, defs.task_id):
-        out_path = trace.with_suffix(".nodes.json")
+        out_path = labels_path(trace, slot)
         start, messages, _ = load_trace(trace)
         if out_path.exists() and not force:
             existing = load_node_labels(out_path)
@@ -79,7 +85,7 @@ def label_run(run_dir: str | Path, task_dir: str | Path, defs: NodeDefinitions,
                                        if l.status == "unknown")
 
         result_path = trace.with_suffix(".result.json")
-        if result_path.exists():
+        if slot == "primary" and result_path.exists():
             result = GradingResult.model_validate_json(
                 result_path.read_text(encoding="utf-8"))
             persona = None
@@ -97,3 +103,9 @@ def label_run(run_dir: str | Path, task_dir: str | Path, defs: NodeDefinitions,
             log(f"  {trace.name}: " + ", ".join(
                 f"{l.id}={l.status}" for l in labels.labels if l.status != "false"))
     return stats
+
+
+def labels_path(trace: str | Path, slot: str = "primary") -> Path:
+    trace = Path(trace)
+    return trace.with_suffix(".nodes.json" if slot == "primary"
+                             else f".nodes.{slot}.json")
