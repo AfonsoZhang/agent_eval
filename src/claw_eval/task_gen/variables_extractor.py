@@ -63,7 +63,9 @@ def parse_variables_output(text: str) -> dict:
 
 def extract_variables(task_prompt: str, judge_model: str,
                        reasoning_effort: str = "low",
-                       temperature: float = 0.0) -> dict:
+                       temperature: float = 0.0,
+                       api_base: str | None = None,
+                       api_key: str | None = None) -> dict:
     """调 LLM 抽业务变量。reasoning_effort=low 即可(任务简单)。"""
     user = _USER_TEMPLATE.replace("{prompt}", task_prompt)
     response = llm_client.chat(
@@ -73,6 +75,8 @@ def extract_variables(task_prompt: str, judge_model: str,
         temperature=temperature,
         reasoning_effort=reasoning_effort,
         max_tokens=1500,
+        api_base=api_base,
+        api_key=api_key,
     )
     return parse_variables_output(response)
 

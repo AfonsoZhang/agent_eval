@@ -14,6 +14,7 @@ venv/
 # 运行产物(可由 CLI 重新生成)
 traces/
 reports/
+.cache/
 
 # 杂项
 .DS_Store

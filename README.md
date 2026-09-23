@@ -97,8 +97,13 @@
 git clone https://github.com/CHANGJianshuo/agent_eval
 cd agent_eval
 
-# 安装 Python 依赖
-pip install -e '.[dev,web]'
+# 安装 Python 依赖（建议独立虚拟环境；Debian/Ubuntu 未装 python3-venv 时可用 uv）
+python3 -m venv .venv || uv venv .venv
+. .venv/bin/activate
+pip install -e '.[dev,web]'     # uv 环境：uv pip install -e '.[dev,web]'
+
+# 跑测试（用虚拟环境里的 pytest；系统自带旧版 pytest 会被用户目录的 anyio 插件拖垮）
+python -m pytest -q
 
 # 构建前端（需要 Node.js >= 18）
 cd web && npm install && npm run build && cd ..

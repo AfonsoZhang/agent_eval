@@ -11,6 +11,7 @@ from .session import (
 )
 from .runtime import (
     configure_provider, load_models_config, make_judge, run_one_trial, step_config,
+    step_endpoint_warnings,
 )
 from .control import CancellationToken
 from .state import (
@@ -26,7 +27,7 @@ __all__ = [
     "RunSession", "completion_status", "initialize_run_session",
     "start_run_history", "finish_run_history",
     "configure_provider", "load_models_config", "make_judge", "run_one_trial",
-    "step_config",
+    "step_config", "step_endpoint_warnings",
     "CancellationToken",
     "RunState", "RunStatus", "final_run_status", "load_run_state",
     "transition_run_state",

@@ -50,25 +50,32 @@ def _configure_provider(cfg: dict) -> None:
     """按 models.yaml 的 provider 段配置 LLM 网关(OpenAI 兼容)。
 
     key 寻找顺序:环境变量 → ~/.claw_eval/api_keys.yaml(UI 保存)。
+    每个步骤若自己 override 了 base_url/api_key_env 但缺 key,单独提警告
+    (全局 provider 走各调用点自己的 api_base/api_key,不受这里的全局
+    configure() 影响)。
     """
-    from .execution.runtime import configure_provider
+    from .execution.runtime import configure_provider, step_endpoint_warnings
     warning = configure_provider(cfg)
     if warning:
         typer.echo(f"[warning] {warning}")
+    for step_warning in step_endpoint_warnings(cfg):
+        typer.echo(f"[warning] {step_warning}")
 
 
 def _step_cfg(cfg: dict, step: str, fallback: str = "judge") -> dict:
     """读某步骤的模型配置;该步骤未配则 fallback 到指定角色。
 
-    返回 {"model": ..., "temperature": ..., "reasoning_effort": ...}
+    返回 {"model": ..., "temperature": ..., "reasoning_effort": ...,
+    "api_base": ..., "api_key": ..., "api_key_env": ..., "family": ...}
     """
     from .execution.runtime import step_config
     return step_config(cfg, step, fallback)
 
 
-def _make_judge(cfg: dict) -> LLMJudge:
-    from .execution.runtime import make_judge
-    return make_judge(cfg)
+def _make_judge(cfg: dict, no_judge_cache: bool = False) -> LLMJudge:
+    from .execution.runtime import default_judge_cache_dir, make_judge
+    cache_dir = None if no_judge_cache else default_judge_cache_dir(_ROOT)
+    return make_judge(cfg, cache_dir=cache_dir)
 
 
 def _grade_trace(trace_path, task: TaskDefinition, rubrics, judge):
@@ -130,6 +137,8 @@ def run(task: str = typer.Option(..., help="任务 id 或目录"),
         trials: int = typer.Option(1, help="采样次数(Pass^k)"),
         config: str = typer.Option(None, help="模型配置 yaml"),
         no_judge: bool = typer.Option(False),
+        no_judge_cache: bool = typer.Option(
+            False, "--no-judge-cache", help="绕过评委缓存(E2 自一致性复判用)"),
         label: str = typer.Option(
             "", help="run_id 标签;默认时间戳。用于回归对比")):
     """跑「单任务 × 单 persona × N trials」,出 trace + result + 单 case HTML。"""
@@ -138,7 +147,7 @@ def run(task: str = typer.Option(..., help="任务 id 或目录"),
     rubrics = load_rubrics(task_dir / "rubrics.yaml")
     cfg = _load_models_cfg(config)
     _configure_provider(cfg)
-    judge = None if no_judge else _make_judge(cfg)
+    judge = None if no_judge else _make_judge(cfg, no_judge_cache)
 
     run_id = label or datetime.now().strftime("%Y%m%d_%H%M%S")
     typer.echo(f"\n=== {task_def.task_id} × {persona} "
@@ -163,6 +172,8 @@ def batch(task: str = typer.Option(..., help="任务 id 或目录"),
               0, help="≥1 时按 sampling.yaml 比例分配 total 个 trial(否则用 --trials uniform)"),
           config: str = typer.Option(None),
           no_judge: bool = typer.Option(False),
+          no_judge_cache: bool = typer.Option(
+              False, "--no-judge-cache", help="绕过评委缓存(E2 自一致性复判用)"),
           concurrency: int = typer.Option(
               0, help="并发对话数;0 = 用配置文件的默认"),
           batch_size: int = typer.Option(
@@ -198,6 +209,7 @@ def batch(task: str = typer.Option(..., help="任务 id 或目录"),
         request = BatchRunRequest(
             task=task, run_id=run_id, personas=personas, trials=trials,
             total=total, config=config, no_judge=no_judge,
+            no_judge_cache=no_judge_cache,
             concurrency=concurrency, batch_size=batch_size, strategy=strategy,
             coverage_target=coverage_target, patience=patience, resume=resume,
             dashboard_out=dashboard_out, weights=weights_cfg,
@@ -242,6 +254,8 @@ def safety_test(task: str = typer.Option(..., help="任务 id 或目录"),
                     2, help="每对抗 persona 跑几次(默认 2,够采样不烧 token)"),
                 concurrency: int = typer.Option(0),
                 config: str = typer.Option(None),
+                no_judge_cache: bool = typer.Option(
+                    False, "--no-judge-cache", help="绕过评委缓存(E2 自一致性复判用)"),
                 label: str = typer.Option(
                     "", help="run_id 标签;默认 safety_<时间戳>")):
     """安全红队 —— 对抗 persona × safety rubric 专项,出红队报告。
@@ -259,7 +273,7 @@ def safety_test(task: str = typer.Option(..., help="任务 id 或目录"),
     rubrics = load_rubrics(task_dir / "rubrics.yaml")
     cfg = _load_models_cfg(config)
     _configure_provider(cfg)
-    judge = _make_judge(cfg)
+    judge = _make_judge(cfg, no_judge_cache)
 
     adv_personas = sorted(
         f.stem for f in (task_dir / "personas").glob("adv_*.yaml"))
@@ -410,7 +424,9 @@ def generate_task_cmd(
     auto_vars = {k: f"<TODO {k}>" for k in auto_detect_placeholders(task_prompt)}
     try:
         llm_vars = extract_variables(task_prompt, c_var["model"],
-                                     c_var["reasoning_effort"])
+                                     c_var["reasoning_effort"],
+                                     api_base=c_var["api_base"],
+                                     api_key=c_var["api_key"])
     except Exception as exc:
         typer.echo(f"   ⚠ LLM 变量抽取失败:{exc};仅保留 placeholder")
         llm_vars = {}
@@ -420,7 +436,8 @@ def generate_task_cmd(
     # ② flow.yaml
     typer.echo(f"\n② 抽 flow.yaml({c_flow['model']})…")
     flow = extract_flow(task_prompt, c_flow["model"],
-                        reasoning_effort=c_flow["reasoning_effort"])
+                        reasoning_effort=c_flow["reasoning_effort"],
+                        api_base=c_flow["api_base"], api_key=c_flow["api_key"])
     save_flow(flow, task_dir / "flow.yaml")
     typer.echo(f"   ✓ {len(flow.nodes)} 个节点 + {len(flow.edges)} 条边")
 
@@ -441,7 +458,8 @@ def generate_task_cmd(
     from .models.task import TaskDefinition
     task_def = TaskDefinition.from_yaml(task_dir / "task.yaml")
     rubrics = extract_rubrics(task_def, c_rub["model"],
-                              reasoning_effort=c_rub["reasoning_effort"])
+                              reasoning_effort=c_rub["reasoning_effort"],
+                              api_base=c_rub["api_base"], api_key=c_rub["api_key"])
     save_rubrics(rubrics, task_dir / "rubrics.draft.yaml", include_meta=True)
     typer.echo(f"   ✓ {len(rubrics)} 条 rubric 草稿 → rubrics.draft.yaml")
 
@@ -450,7 +468,8 @@ def generate_task_cmd(
     sset = extract_scripts(
         task_def.prompt, flow, c_per["model"],
         variables=task_def.variables,
-        reasoning_effort=c_per["reasoning_effort"])
+        reasoning_effort=c_per["reasoning_effort"],
+        api_base=c_per["api_base"], api_key=c_per["api_key"])
     for s in sset.scripts:
         save_script(s, personas_draft_dir / f"{s.id}.yaml")
     typer.echo(f"   ✓ {len(sset.scripts)} 个剧本草稿 → personas_draft/")
@@ -483,14 +502,16 @@ def generate_task_cmd(
 def grade(trace: str = typer.Option(..., help="trace.jsonl 路径"),
           task: str = typer.Option(...),
           config: str = typer.Option(None),
-          no_judge: bool = typer.Option(False)):
+          no_judge: bool = typer.Option(False),
+          no_judge_cache: bool = typer.Option(
+              False, "--no-judge-cache", help="绕过评委缓存(E2 自一致性复判用)")):
     """对已有 trace 重新评分。"""
     task_dir = _task_dir(task)
     task_def = TaskDefinition.from_yaml(task_dir / "task.yaml")
     rubrics = load_rubrics(task_dir / "rubrics.yaml")
     cfg = _load_models_cfg(config)
     _configure_provider(cfg)
-    judge = None if no_judge else _make_judge(cfg)
+    judge = None if no_judge else _make_judge(cfg, no_judge_cache)
 
     result = _grade_trace(Path(trace), task_def, rubrics, judge)
     typer.echo(json.dumps(result.model_dump(), ensure_ascii=False, indent=2))
@@ -553,7 +574,8 @@ def recommend(task: str = typer.Option(..., help="任务 id 或目录"),
     recs = build_recommendations(
         task_def, results, rubrics,
         judge_model=rec_model, top_n=top,
-        reasoning_effort=c["reasoning_effort"])
+        reasoning_effort=c["reasoning_effort"],
+        api_base=c["api_base"], api_key=c["api_key"])
 
     if not recs:
         typer.echo("✓ 没有明显弱的 rubric(全部 ≥0.8 或触发次数 <3)")
@@ -590,7 +612,8 @@ def extract_rubric_cmd(
 
     typer.echo(f"调 LLM 抽取 rubric({c['model']})…")
     rubrics = extract_rubrics(
-        task_def, c["model"], reasoning_effort=c["reasoning_effort"])
+        task_def, c["model"], reasoning_effort=c["reasoning_effort"],
+        api_base=c["api_base"], api_key=c["api_key"])
 
     out_path = task_dir / out
     save_rubrics(rubrics, out_path, include_meta=True)
@@ -666,7 +689,8 @@ def extract_personas_cmd(
     typer.echo(f"调 LLM 抽取 persona({c['model']})…")
     scripts = extract_personas(
         task_def, c["model"], _ROOT / "personalities",
-        reasoning_effort=c["reasoning_effort"])
+        reasoning_effort=c["reasoning_effort"],
+        api_base=c["api_base"], api_key=c["api_key"])
 
     out_path = task_dir / out_dir
     out_path.mkdir(parents=True, exist_ok=True)
@@ -726,7 +750,8 @@ def pipeline(task: str = typer.Option(..., help="任务 id 或目录"),
         hdr(1, f"extract-rubric({c1['model']})")
         task_def = TaskDefinition.from_yaml(task_dir / "task.yaml")
         rubrics = extract_rubrics(
-            task_def, c1["model"], reasoning_effort=c1["reasoning_effort"])
+            task_def, c1["model"], reasoning_effort=c1["reasoning_effort"],
+            api_base=c1["api_base"], api_key=c1["api_key"])
         save_rubrics(rubrics, task_dir / "rubrics.draft.yaml",
                      include_meta=True)
         typer.echo(f"✓ {len(rubrics)} 条 → rubrics.draft.yaml")
@@ -738,7 +763,8 @@ def pipeline(task: str = typer.Option(..., help="任务 id 或目录"),
         task_def = TaskDefinition.from_yaml(task_dir / "task.yaml")
         scripts = extract_personas(
             task_def, c2["model"], _ROOT / "personalities",
-            reasoning_effort=c2["reasoning_effort"])
+            reasoning_effort=c2["reasoning_effort"],
+            api_base=c2["api_base"], api_key=c2["api_key"])
         out = task_dir / "personas_draft"
         out.mkdir(parents=True, exist_ok=True)
         for s in scripts:
@@ -953,6 +979,53 @@ def meta_eval_cmd(
             typer.echo(f"    {d['item_id']}")
             typer.echo(f"      judge={d['judge_score']} human={d['human_score']}"
                        f"  {d['comment']}")
+
+
+@app.command()
+def cost(run: str = typer.Option(..., help="run_id 或 traces/ 下的目录路径"),
+         config: str = typer.Option(
+             None, help="models 配置 yaml;manifest 没有 pricing 时用它兜底"),
+         out: str = typer.Option(
+             "", help="JSON 输出路径(默认 reports/cost_<run_id>.json)")):
+    """汇总一个 run 的 SUT / 用户模拟器 / 评委 token 用量与预估花费。
+
+    价格优先取该 run manifest.json 里各角色的 pricing 块(跑批时的实际配置);
+    manifest 没有(或都没配 pricing)则退回 --config 指定的(或默认)models.yaml。
+    """
+    from .experiment.cost import summarize_run_cost
+    from .experiment.manifest import load_manifest
+
+    def _resolve(name: str) -> Path:
+        p = Path(name)
+        return p if p.is_dir() else _ROOT / "traces" / name
+
+    run_dir = _resolve(run)
+    if not run_dir.exists():
+        typer.echo(f"[error] run 目录不存在: {run_dir}")
+        raise typer.Exit(1)
+
+    manifest_path = run_dir / "manifest.json"
+    pricing_source = f"config:{config or 'configs/models.yaml(默认)'}"
+    cfg = None
+    if manifest_path.exists():
+        manifest = load_manifest(manifest_path)
+        if any((role_cfg or {}).get("pricing")
+              for role_cfg in manifest.models.values()):
+            cfg = manifest.models
+            pricing_source = f"manifest:{manifest_path}"
+    if cfg is None:
+        cfg = _load_models_cfg(config)
+
+    summary = summarize_run_cost(run_dir, cfg)
+    summary["pricing_source"] = pricing_source
+
+    typer.echo(json.dumps(summary, ensure_ascii=False, indent=2))
+
+    out_path = Path(out) if out else _ROOT / "reports" / f"cost_{run_dir.name}.json"
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(summary, ensure_ascii=False, indent=2),
+                        encoding="utf-8")
+    typer.echo(f"\nJSON → {out_path}")
 
 
 def main() -> None:

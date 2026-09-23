@@ -227,6 +227,48 @@ def test_dashboard_renders_regression_card(tmp_path: Path):
     assert "+ 新增" in html
 
 
+def test_dashboard_renders_consistent_flip_and_legacy_insufficient(tmp_path: Path):
+    """consistent-flip 显示一致翻转 + 符号检验 p;旧 JSON 里的 "insufficient"
+    (改名前的产物)仍渲染成「样本不足」而不是空白。"""
+    trace = tmp_path / "demo.jsonl"
+    _write_synthetic_trace(trace)
+    res = _result(str(trace))
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+
+    (out_dir / "regression_demo.json").write_text(json.dumps({
+        "task_id": "demo",
+        "old_label": "v1", "new_label": "v2",
+        "old_total": 8, "new_total": 8,
+        "old_pass_rate": 0.5, "new_pass_rate": 0.5,
+        "old_pass_rate_ci": [0.2, 0.8], "new_pass_rate_ci": [0.2, 0.8],
+        "old_score_avg": 0.4, "new_score_avg": 0.9,
+        "by_dimension": [["completion", 0.4, 0.9, 0.5]],
+        "by_rubric": [
+            {"rubric_id": "flow.flip", "dimension": "completion",
+             "old_avg": 0.0, "new_avg": 1.0, "delta": 1.0,
+             "significance": "consistent-flip", "old_n": 8, "new_n": 8,
+             "n_pairs": 8, "n_clusters": 4, "p_value": None, "q_value": None,
+             "n_positive": 8, "n_negative": 0, "sign_p_value": 0.0078},
+            # 改名前写下的 JSON:没有 sign_p_value 字段,significance 是旧标签
+            {"rubric_id": "legacy.rubric", "dimension": "completion",
+             "old_avg": 0.2, "new_avg": 0.3, "delta": 0.1,
+             "significance": "insufficient", "old_n": 1, "new_n": 1},
+        ],
+        "by_persona": [],
+        "n_improvements": 0, "n_regressions": 0,
+        "threshold": 0.05,
+    }, ensure_ascii=False), encoding="utf-8")
+
+    build_dashboard([res], out_dir, task_names={"demo": "Demo"})
+    html = (out_dir / "task_demo.html").read_text(encoding="utf-8")
+
+    assert "flow.flip" in html
+    assert "一致翻转" in html
+    assert "符号检验 p=0.0078" in html
+    assert "legacy.rubric" in html and "样本不足" in html
+
+
 def test_dashboard_skips_regression_card_when_no_json(tmp_path: Path):
     """没有 regression_*.json 时,任务页不该出现回归对比卡。"""
     trace = tmp_path / "demo.jsonl"

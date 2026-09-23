@@ -64,3 +64,6 @@ class GradingResult(BaseModel):
     script_id: str = ""
     # 当 batch 用 --dimensions 模式时,记录该 case 实际采到的维度组合
     demographics: dict[str, str] = Field(default_factory=dict)
+    # 本 case 所有 llm_judge rubric 调用的用量汇总(summarize_calls 的形状);
+    # 没有任何 llm_judge 调用(no_judge / 全部规则匹配)时为 None。
+    judge_usage: dict | None = None

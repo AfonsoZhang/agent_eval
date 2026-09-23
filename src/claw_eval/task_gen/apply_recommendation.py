@@ -68,7 +68,9 @@ def _strip_markdown_wrap(text: str) -> str:
 def generate_prompt_patch(prompt: str, rec: dict,
                            judge_model: str,
                            reasoning_effort: str = "medium",
-                           temperature: float = 0.0) -> str:
+                           temperature: float = 0.0,
+                           api_base: str | None = None,
+                           api_key: str | None = None) -> str:
     """调 LLM 产新 prompt;返回 str。"""
     system, user = build_patch_prompt(prompt, rec)
     response = llm_client.chat(
@@ -78,6 +80,8 @@ def generate_prompt_patch(prompt: str, rec: dict,
         temperature=temperature,
         reasoning_effort=reasoning_effort,
         max_tokens=6000,
+        api_base=api_base,
+        api_key=api_key,
     )
     return _strip_markdown_wrap(response).strip()
 

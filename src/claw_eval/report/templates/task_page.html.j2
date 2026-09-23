@@ -304,6 +304,8 @@
             {% elif r.significance == 'regress' %}<span style="color:#ef4444;">↓ 退化</span>
             {% elif r.significance == 'added' %}<span style="color:#3370ff;">+ 新增</span>
             {% elif r.significance == 'removed' %}<span style="color:#6b7280;">− 删除</span>
+            {% elif r.significance == 'consistent-flip' %}<span style="color:#f59e0b;" title="每个配对都同向变化但零方差,bootstrap 退化;符号检验仅作旁证,未判显著">≈ 一致翻转{% if r.sign_p_value is defined and r.sign_p_value is not none %}(符号检验 p={{ '%.4f' % r.sign_p_value }}){% endif %}</span>
+            {% elif r.significance in ('insufficient-n', 'insufficient') %}<span style="color:#6b7280;" title="配对或 cluster 不足,未判定">· 样本不足</span>
             {% endif %}
           </td>
         </tr>
