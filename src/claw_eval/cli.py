@@ -1074,6 +1074,54 @@ def label_nodes_cmd(
     typer.echo(json.dumps(stats, ensure_ascii=False))
 
 
+@app.command("e4-pilot")
+def e4_pilot_cmd(
+        full: str = typer.Option(..., help="完整 prompt 配置的 run(如 e4pilot_full)"),
+        cropped: str = typer.Option("", help="裁剪配置的 run(只作诊断)"),
+        task: str = typer.Option("live_upgrade", help="任务 id 或目录"),
+        labeler_validated: bool = typer.Option(
+            False, help="标注器已过冻结检验集校验(否则判定标 provisional)"),
+        out: str = typer.Option("", help="JSON 输出(默认 reports/e4pilot_<full>.json)")):
+    """E4-pilot 汇总:剧本级声明召回率 + 聚类 bootstrap CI + 0.95 门槛判定。"""
+    from .coverage.label_run import declared_nodes_by_persona
+    from .coverage.node_labeler import load_node_definitions
+    from .experiment.e4_pilot import load_pilot_cases, summarize_pilot
+
+    def _resolve(name: str) -> Path:
+        return Path(name) if Path(name).is_dir() else _ROOT / "traces" / name
+
+    task_dir = _task_dir(task)
+    defs = load_node_definitions(task_dir / "node_defs.yaml")
+    if defs is None:
+        typer.echo(f"[error] 缺 {task_dir / 'node_defs.yaml'}")
+        raise typer.Exit(1)
+    declared = declared_nodes_by_persona(task_dir)
+    try:
+        full_cases = load_pilot_cases(_resolve(full), declared)
+        cropped_cases = load_pilot_cases(_resolve(cropped), declared) if cropped else None
+    except (FileNotFoundError, ValueError) as exc:
+        typer.echo(f"[error] {exc}")
+        raise typer.Exit(1)
+    summary = summarize_pilot(full_cases, cropped_cases, defs,
+                              labeler_validated=labeler_validated)
+    rec = summary["full"]["recall"]
+    fmt = lambda v: "NA" if v is None else f"{v:.3f}"  # noqa: E731
+    typer.echo(f"完整配置 n={rec['n_cases']} 剧本={rec['n_scripts']} 召回="
+               f"{fmt(rec['point'])} 95%CI=[{fmt(rec['ci_low'])}, {fmt(rec['ci_high'])}]"
+               f" ({rec['interval_method']})")
+    typer.echo(f"判定: {summary['decision']}"
+               + (" [provisional: " + "; ".join(summary["provisional_reasons"]) + "]"
+                  if summary["provisional"] else "")
+               + (f"; unknown 按到达计则为 {summary['decision_if_unknown_reached']}"
+                  if summary["decision_sensitive_to_unknown"] else ""))
+    typer.echo(f"漏测节点: {summary['full']['missed_nodes']}")
+    out_path = Path(out) if out else _ROOT / "reports" / f"e4pilot_{Path(full).name}.json"
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(summary, ensure_ascii=False, indent=2),
+                        encoding="utf-8")
+    typer.echo(f"已写 {out_path}")
+
+
 def main() -> None:
     app()
 
