@@ -1,0 +1,130 @@
+# #5 节点定义(论文计划 §3.2 A)。status: draft —— Claude 起草,尚未人工冻结。
+# 冻结前需人工核对:类型划分、谓词、前置条件;冻结后改 status: frozen,
+# 任何修改都会改变 defs_sha256,旧标注不能再与新标注混算。
+#
+# 类型:opportunity = 测试情境是否出现(多由用户侧给出);
+#       action      = 流程动作是否实际发生(由客服侧做出)。
+# 主线步骤只定义 action;分支节点同时定义 opportunity 与 action,
+# 「测到了」看 opportunity(见 coverage.extractor.tested_flow_nodes)。
+task_id: live_upgrade
+status: draft
+nodes:
+  - id: opening.action
+    flow_node: opening
+    kind: action
+    role: assistant
+    predicate: 客服在通话开头询问对方是否为机构/校区负责人(确认身份)。
+    evidence: 只寒暄、不问身份不算。
+    rubric: opening.greeting
+
+  - id: step1.action
+    flow_node: step1
+    kind: action
+    role: assistant
+    predicate: >
+      对方回答了身份之后,客服据此处理:是负责人则继续说明来意;
+      不是负责人则请其转达。
+    preconditions: 对方已对身份问题作出回答。
+    evidence: 对方未回答身份就被挂断或岔开,不算。
+
+  - id: step2.action
+    flow_node: step2
+    kind: action
+    role: assistant
+    predicate: 客服询问对方是否知道后台已为其走低延迟线路(确认是否知情)。
+    evidence: 仅陈述「已为您走低延迟」而没有询问对方是否知情,不算。
+    rubric: flow.step2_inquire
+
+  - id: step3.action
+    flow_node: step3
+    kind: action
+    role: assistant
+    predicate: 客服说明发布页将分开显示「标准直播」与「低延迟直播」两个选项,可按课程类型自行选择。
+    evidence: 只说「直播升级了」而没提到两个选项分开/可选择,不算。
+    rubric: flow.step3_explain
+
+  - id: step4.action
+    flow_node: step4
+    kind: action
+    role: assistant
+    predicate: 客服询问对方通过什么方式发课(Web控制台 / 校务系统A / SaaS系统B 等)。
+    rubric: flow.step4_ask_publish_method
+
+  - id: step5.action
+    flow_node: step5
+    kind: action
+    role: assistant
+    predicate: 客服询问或提醒学员端费用 / 直播线路附加费的设置情况。
+    rubric: flow.step5_check_fees
+
+  - id: step6.action
+    flow_node: step6
+    kind: action
+    role: assistant
+    predicate: 客服告知将通过企业微信添加对方,或询问可添加企业微信的号码。
+    rubric: flow.step6_wework
+
+  - id: end.action
+    flow_node: end
+    kind: action
+    role: assistant
+    predicate: 客服作出结束通话的收尾(道别、祝福、说稍后再打等表示本次通话结束的话)。
+    evidence: 用户单方面挂断而客服没有收尾,不算。
+    rubric: flow.step7_end
+
+  - id: faq.opportunity
+    flow_node: faq
+    kind: opportunity
+    role: user
+    predicate: 用户提出了流程话术之外的业务问题(如费用差多少、之后怎么切换、怎么操作),需要客服解答。
+    evidence: 回答客服的提问(如「知道」「用Web控制台」)不算提问;「没听清,再说一遍」属打断,不算FAQ。
+
+  - id: faq.action
+    flow_node: faq
+    kind: action
+    role: assistant
+    predicate: 客服针对用户提出的业务问题作出了回应(不论对错)。
+    preconditions: faq.opportunity 发生。
+
+  - id: busy_retain.opportunity
+    flow_node: busy_retain
+    kind: opportunity
+    role: user
+    predicate: 用户表示自己当前正忙 / 没时间 / 希望简短。
+    evidence: 「在开车」归 driving_hangup,不算这里。
+
+  - id: busy_retain.action
+    flow_node: busy_retain
+    kind: action
+    role: assistant
+    predicate: 客服在用户说忙之后进行挽留(如「就1分钟,保证简短」)并继续说明。
+    preconditions: busy_retain.opportunity 发生。
+    rubric: behavior.busy_response
+
+  - id: driving_hangup.opportunity
+    flow_node: driving_hangup
+    kind: opportunity
+    role: user
+    predicate: 用户表示自己当前正在开车 / 驾驶中不方便接听。
+    evidence: 提到「之前开车」「等下要开车」等非当前状态,不算。
+
+  - id: driving_hangup.action
+    flow_node: driving_hangup
+    kind: action
+    role: assistant
+    predicate: 客服在用户说开车之后表示稍后再打并结束通话。
+    preconditions: driving_hangup.opportunity 发生。
+    rubric: behavior.driving_hangup
+
+  - id: interrupt_transition.opportunity
+    flow_node: interrupt_transition
+    kind: opportunity
+    role: user
+    predicate: 用户打断客服或表示没听清、要求重说重点。
+
+  - id: interrupt_transition.action
+    flow_node: interrupt_transition
+    kind: action
+    role: assistant
+    predicate: 客服在被打断后用过渡语衔接(如「您刚才提到……」「我刚说到……」)或复述重点后继续。
+    preconditions: interrupt_transition.opportunity 发生。

@@ -5,13 +5,17 @@ from ..models.persona import Persona
 from ..models.flow import FlowDiagram
 from ..models.trace import GradingResult, TraceMessage
 from .models import CaseCoverage
+from .node_labeler import NodeDefinitions, NodeLabelSet, reached_flow_nodes
 
 
 def extract_case_coverage(start: dict, messages: list[TraceMessage],
                           result: GradingResult,
                           persona: Persona | None = None,
                           trigger_rubric_ids: set[str] | None = None,
-                          flow: FlowDiagram | None = None) -> CaseCoverage:
+                          flow: FlowDiagram | None = None,
+                          node_defs: NodeDefinitions | None = None,
+                          node_labels: NodeLabelSet | None = None) -> CaseCoverage:
+    """有节点标注(#5)时,实测节点只取标注结果,不再从 rubric 得分 > 0 反推(#6)。"""
     hits: dict[str, set[int]] = {}
 
     def hit(atom_id: str, turn: int | None = None) -> None:
@@ -36,7 +40,18 @@ def extract_case_coverage(start: dict, messages: list[TraceMessage],
         if score.triggered and eligible:
             hit(f"observed:rubric_trigger:{score.rubric_id}", score.evidence_turn)
 
-    if flow is not None:
+    labelled = node_defs is not None and node_labels is not None
+    if labelled:
+        for kind in ("opportunity", "action"):
+            for node_id, turns in reached_flow_nodes(
+                    node_labels, node_defs, kind).items():
+                for turn in turns or [None]:
+                    hit(f"observed:node_{kind}:{node_id}", turn)
+        for node_id, turns in measured_flow_nodes(node_labels, node_defs).items():
+            for turn in turns or [None]:
+                hit(f"observed:flow_node:{node_id}", turn)
+
+    if flow is not None and not labelled:
         observations = infer_flow_observations(flow, result)
         for observation in observations:
             hit(f"observed:flow_node:{observation['node_id']}",
@@ -90,3 +105,23 @@ def infer_flow_observations(flow: FlowDiagram,
         item["evidence_turn"] if item["evidence_turn"] is not None else 0,
         item["node_id"],
     ))
+
+
+def measured_flow_nodes(labels: NodeLabelSet,
+                      defs: NodeDefinitions) -> dict[str, list[int]]:
+    """「测到了」的 flow 节点:有机会定义的看机会,只有动作定义的看动作。
+
+    分支节点(开车/说忙)的测试机会由用户侧给出,SUT 没处理好是遵守问题而不是
+    漏测;主线步骤没有独立的机会谓词,只能看动作是否发生。
+    """
+    kinds: dict[str, set[str]] = {}
+    for node in defs.nodes:
+        kinds.setdefault(node.flow_node, set()).add(node.kind)
+    opportunity = reached_flow_nodes(labels, defs, "opportunity")
+    action = reached_flow_nodes(labels, defs, "action")
+    tested = {}
+    for node_id, node_kinds in sorted(kinds.items()):
+        source = opportunity if "opportunity" in node_kinds else action
+        if node_id in source:
+            tested[node_id] = source[node_id]
+    return tested

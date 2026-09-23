@@ -1038,6 +1038,42 @@ def cost(run: str = typer.Option(..., help="run_id 或 traces/ 下的目录路�
     typer.echo(f"\nJSON → {out_path}")
 
 
+@app.command("label-nodes")
+def label_nodes_cmd(
+        run: str = typer.Option(..., help="run_id 或 traces/ 下的目录路径"),
+        task: str = typer.Option(..., help="任务 id 或目录(需有 node_defs.yaml)"),
+        config: str = typer.Option(None, help="models 配置 yaml"),
+        force: bool = typer.Option(False, help="已有同版本标注也重标"),
+        no_cache: bool = typer.Option(False, "--no-cache",
+                                      help="绕过标注缓存(读写都不走)")):
+    """#5 事后节点标注:逐通判机会/动作是否发生,写 .nodes.json 并重算覆盖。
+
+    模型走 models.yaml 的 node_labeler 步骤,没配则沿用 judge(评委家族)。
+    """
+    from .coverage.label_run import label_run
+    from .coverage.node_labeler import NodeLabeler, load_node_definitions
+    from .execution.runtime import default_judge_cache_dir
+
+    run_dir = Path(run) if Path(run).is_dir() else _ROOT / "traces" / run
+    task_dir = _task_dir(task)
+    defs = load_node_definitions(task_dir / "node_defs.yaml")
+    if defs is None or not run_dir.exists():
+        typer.echo(f"[error] 缺 {task_dir / 'node_defs.yaml'} 或 run 目录 {run_dir}")
+        raise typer.Exit(1)
+    if defs.status != "frozen":
+        typer.echo("[warn] node_defs 仍是 draft,标注结果只能作开发用")
+    cfg = _load_models_cfg(config)
+    step = _step_cfg(cfg, "node_labeler", fallback="judge")
+    cache_dir = None if no_cache else default_judge_cache_dir(_ROOT).parent / "node_labels"
+    labeler = NodeLabeler(step["model"], temperature=step.get("temperature", 0.0),
+                          reasoning_effort=step.get("reasoning_effort"),
+                          api_base=step["api_base"], api_key=step["api_key"],
+                          cache_dir=cache_dir)
+    stats = label_run(run_dir, task_dir, defs, labeler, repo_root=_ROOT,
+                      force=force, log=typer.echo)
+    typer.echo(json.dumps(stats, ensure_ascii=False))
+
+
 def main() -> None:
     app()
 
