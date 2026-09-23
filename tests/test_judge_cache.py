@@ -422,7 +422,7 @@ def _stub_batch_trial(root: Path):
 
     def run(task_dir, task_def, rubrics, persona_name, trial_idx,
             total_trials, cfg, judge, run_id, noise_overlay_kinds=None,
-            persona_override=None):
+            persona_override=None, prompt_variant=None):
         stem = f"{task_def.task_id}_{persona_name}_t{trial_idx + 1}"
         run_dir = root / "traces" / run_id
         run_dir.mkdir(parents=True, exist_ok=True)

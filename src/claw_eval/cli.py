@@ -102,7 +102,8 @@ def _run_one_trial(task_dir: Path, task_def: TaskDefinition, rubrics,
                    persona_name: str, trial_idx: int, total_trials: int,
                    cfg: dict, judge, run_id: str,
                    noise_overlay_kinds: list = None,
-                   persona_override=None) -> float:
+                   persona_override=None,
+                   prompt_variant: str | None = None) -> float:
     """跑一个 trial(线程安全:每个 trial 各自的 trace 路径)。
 
     输出落到 traces/<run_id>/ 子目录,便于按 run 分组回归对比。
@@ -111,6 +112,9 @@ def _run_one_trial(task_dir: Path, task_def: TaskDefinition, rubrics,
                         noise_rate 强制为 1.0,kinds 用 overlay 配置(每轮必加噪)。
     persona_override:   若非 None,直接用这个 Persona 对象(--dimensions 模式
                         从 persona_factory 生成的实例),persona_name 仍用 id。
+    prompt_variant:     若非 None,只是把变体名透传进 trace 的 dialogue_start
+                        事件做标注;task_def 的 Prompt 本身应已由调用方
+                        (batch --prompt-variant)替换好。
     """
     from .execution.runtime import run_one_trial
 
@@ -124,6 +128,7 @@ def _run_one_trial(task_dir: Path, task_def: TaskDefinition, rubrics,
         total_trials=total_trials, cfg=cfg, judge=judge, run_id=run_id,
         noise_overlay_kinds=noise_overlay_kinds,
         persona_override=persona_override, log=log,
+        prompt_variant=prompt_variant,
     )
 
 
@@ -194,7 +199,11 @@ def batch(task: str = typer.Option(..., help="任务 id 或目录"),
           dimensions: str = typer.Option(
               "", help='JSON 5 维度比例字典 → persona_factory 独立采样生成 persona。'
                       '例:\'{"attitude":{"cooperative":60,"refuse":40},'
-                      '"age_range":{"30-39":100}}\'')):
+                      '"age_range":{"30-39":100}}\''),
+          prompt_variant: str = typer.Option(
+              None, "--prompt-variant",
+              help="用 tasks/<task>/variants/<name>.yaml 替换 Prompt(如 cropped);"
+                  "不传 = 用 task.yaml 里的完整 Prompt")):
     """跑「多 persona × N trials」,case 间并行;跑完自动出 dashboard。
 
     两种模式:
@@ -213,7 +222,7 @@ def batch(task: str = typer.Option(..., help="任务 id 或目录"),
             concurrency=concurrency, batch_size=batch_size, strategy=strategy,
             coverage_target=coverage_target, patience=patience, resume=resume,
             dashboard_out=dashboard_out, weights=weights_cfg,
-            dimensions=dimensions_cfg,
+            dimensions=dimensions_cfg, prompt_variant=prompt_variant,
         )
 
         def case_runner(**kwargs):
@@ -223,6 +232,7 @@ def batch(task: str = typer.Option(..., help="任务 id 或目录"),
                 kwargs["total_trials"], kwargs["cfg"], kwargs["judge"],
                 kwargs["run_id"], kwargs.get("noise_overlay_kinds"),
                 kwargs.get("persona_override"),
+                prompt_variant=kwargs.get("prompt_variant"),
             )
 
         result = execute_batch(
@@ -1026,6 +1036,90 @@ def cost(run: str = typer.Option(..., help="run_id 或 traces/ 下的目录路�
     out_path.write_text(json.dumps(summary, ensure_ascii=False, indent=2),
                         encoding="utf-8")
     typer.echo(f"\nJSON → {out_path}")
+
+
+@app.command("label-nodes")
+def label_nodes_cmd(
+        run: str = typer.Option(..., help="run_id 或 traces/ 下的目录路径"),
+        task: str = typer.Option(..., help="任务 id 或目录(需有 node_defs.yaml)"),
+        config: str = typer.Option(None, help="models 配置 yaml"),
+        force: bool = typer.Option(False, help="已有同版本标注也重标"),
+        no_cache: bool = typer.Option(False, "--no-cache",
+                                      help="绕过标注缓存(读写都不走)")):
+    """#5 事后节点标注:逐通判机会/动作是否发生,写 .nodes.json 并重算覆盖。
+
+    模型走 models.yaml 的 node_labeler 步骤,没配则沿用 judge(评委家族)。
+    """
+    from .coverage.label_run import label_run
+    from .coverage.node_labeler import NodeLabeler, load_node_definitions
+    from .execution.runtime import default_judge_cache_dir
+
+    run_dir = Path(run) if Path(run).is_dir() else _ROOT / "traces" / run
+    task_dir = _task_dir(task)
+    defs = load_node_definitions(task_dir / "node_defs.yaml")
+    if defs is None or not run_dir.exists():
+        typer.echo(f"[error] 缺 {task_dir / 'node_defs.yaml'} 或 run 目录 {run_dir}")
+        raise typer.Exit(1)
+    if defs.status != "frozen":
+        typer.echo("[warn] node_defs 仍是 draft,标注结果只能作开发用")
+    cfg = _load_models_cfg(config)
+    step = _step_cfg(cfg, "node_labeler", fallback="judge")
+    cache_dir = None if no_cache else default_judge_cache_dir(_ROOT).parent / "node_labels"
+    labeler = NodeLabeler(step["model"], temperature=step.get("temperature", 0.0),
+                          reasoning_effort=step.get("reasoning_effort"),
+                          api_base=step["api_base"], api_key=step["api_key"],
+                          cache_dir=cache_dir)
+    stats = label_run(run_dir, task_dir, defs, labeler, repo_root=_ROOT,
+                      force=force, log=typer.echo)
+    typer.echo(json.dumps(stats, ensure_ascii=False))
+
+
+@app.command("e4-pilot")
+def e4_pilot_cmd(
+        full: str = typer.Option(..., help="完整 prompt 配置的 run(如 e4pilot_full)"),
+        cropped: str = typer.Option("", help="裁剪配置的 run(只作诊断)"),
+        task: str = typer.Option("live_upgrade", help="任务 id 或目录"),
+        labeler_validated: bool = typer.Option(
+            False, help="标注器已过冻结检验集校验(否则判定标 provisional)"),
+        out: str = typer.Option("", help="JSON 输出(默认 reports/e4pilot_<full>.json)")):
+    """E4-pilot 汇总:剧本级声明召回率 + 聚类 bootstrap CI + 0.95 门槛判定。"""
+    from .coverage.label_run import declared_nodes_by_persona
+    from .coverage.node_labeler import load_node_definitions
+    from .experiment.e4_pilot import load_pilot_cases, summarize_pilot
+
+    def _resolve(name: str) -> Path:
+        return Path(name) if Path(name).is_dir() else _ROOT / "traces" / name
+
+    task_dir = _task_dir(task)
+    defs = load_node_definitions(task_dir / "node_defs.yaml")
+    if defs is None:
+        typer.echo(f"[error] 缺 {task_dir / 'node_defs.yaml'}")
+        raise typer.Exit(1)
+    declared = declared_nodes_by_persona(task_dir)
+    try:
+        full_cases = load_pilot_cases(_resolve(full), declared)
+        cropped_cases = load_pilot_cases(_resolve(cropped), declared) if cropped else None
+    except (FileNotFoundError, ValueError) as exc:
+        typer.echo(f"[error] {exc}")
+        raise typer.Exit(1)
+    summary = summarize_pilot(full_cases, cropped_cases, defs,
+                              labeler_validated=labeler_validated)
+    rec = summary["full"]["recall"]
+    fmt = lambda v: "NA" if v is None else f"{v:.3f}"  # noqa: E731
+    typer.echo(f"完整配置 n={rec['n_cases']} 剧本={rec['n_scripts']} 召回="
+               f"{fmt(rec['point'])} 95%CI=[{fmt(rec['ci_low'])}, {fmt(rec['ci_high'])}]"
+               f" ({rec['interval_method']})")
+    typer.echo(f"判定: {summary['decision']}"
+               + (" [provisional: " + "; ".join(summary["provisional_reasons"]) + "]"
+                  if summary["provisional"] else "")
+               + (f"; unknown 按到达计则为 {summary['decision_if_unknown_reached']}"
+                  if summary["decision_sensitive_to_unknown"] else ""))
+    typer.echo(f"漏测节点: {summary['full']['missed_nodes']}")
+    out_path = Path(out) if out else _ROOT / "reports" / f"e4pilot_{Path(full).name}.json"
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(summary, ensure_ascii=False, indent=2),
+                        encoding="utf-8")
+    typer.echo(f"已写 {out_path}")
 
 
 def main() -> None:

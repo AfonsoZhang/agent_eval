@@ -25,6 +25,8 @@ class ExperimentManifest(BaseModel):
     artifact_hashes: dict[str, str] = Field(default_factory=dict)
     source_hash: str = ""
     git_commit: str | None = None
+    prompt_variant: str | None = None  # tasks/<id>/variants/<name>.yaml 的 name;None = 未裁剪的完整 Prompt
+    prompt_sha256: str = ""            # 实际喂给 SUT 的 rendered prompt 的 sha256
 
 
 def _sha256(path: Path) -> str:
@@ -102,7 +104,9 @@ def _model_manifest(cfg: dict) -> dict[str, dict[str, Any]]:
 def build_manifest(*, repo_root: str | Path, task_dir: str | Path,
                    run_id: str, task_id: str, strategy: str, total: int,
                    trials: int, concurrency: int, batch_size: int,
-                   coverage_target: float, patience: int, cfg: dict) -> ExperimentManifest:
+                   coverage_target: float, patience: int, cfg: dict,
+                   prompt_variant: str | None = None,
+                   prompt_sha256: str = "") -> ExperimentManifest:
     return ExperimentManifest(
         run_id=run_id,
         task_id=task_id,
@@ -117,6 +121,8 @@ def build_manifest(*, repo_root: str | Path, task_dir: str | Path,
         artifact_hashes=artifact_hashes(task_dir),
         source_hash=source_hash(repo_root),
         git_commit=_git_commit(Path(repo_root)),
+        prompt_variant=prompt_variant,
+        prompt_sha256=prompt_sha256,
     )
 
 
@@ -133,7 +139,7 @@ def validate_resume_manifest(old: ExperimentManifest,
                              current: ExperimentManifest) -> None:
     """Reject changes that would mix incompatible cases in one run."""
     fields = ("run_id", "task_id", "strategy", "budget", "models",
-              "artifact_hashes", "source_hash")
+              "artifact_hashes", "source_hash", "prompt_variant", "prompt_sha256")
     changed = [field for field in fields
                if getattr(old, field) != getattr(current, field)]
     # concurrency and batch size may change safely at a wave boundary. Stopping

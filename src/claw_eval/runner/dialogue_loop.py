@@ -25,7 +25,8 @@ def run_dialogue(task: TaskDefinition, persona: Persona,
                  sut_api_base: str | None = None,
                  sut_api_key: str | None = None,
                  simulator_api_base: str | None = None,
-                 simulator_api_key: str | None = None) -> Path:
+                 simulator_api_key: str | None = None,
+                 prompt_variant: str | None = None) -> Path:
     """跑一通电话,trace 落盘,返回 trace 路径。
 
     外呼接通后由 SUT 主动说开场白；之后每轮为用户回应 → SUT 回应。
@@ -35,6 +36,10 @@ def run_dialogue(task: TaskDefinition, persona: Persona,
     simulator_seed:用户模拟器掷骰(噪音命中)用的种子,保证可复现。
     sut_api_base/sut_api_key、simulator_api_base/simulator_api_key:
     SUT / 用户模拟器各自的网关覆盖(不同厂商),None 时退回全局默认网关。
+    prompt_variant:本次跑的是哪个 Prompt 变体(tasks/<id>/variants/<name>.yaml
+    的 name);None = 未裁剪的完整 Prompt。只落盘进 dialogue_start,不影响
+    task.rendered_prompt() 实际喂给 SUT 的内容(那部分由调用方在传入 task 前
+    就已经用 apply_prompt_variant 换好)。
     """
     trace_path = Path(trace_path)
     sut = SUTAdapter(sut_model, task.rendered_prompt(),
@@ -67,6 +72,7 @@ def run_dialogue(task: TaskDefinition, persona: Persona,
             "persona_id": persona.id,
             "sut_model": sut_model,
             "simulator_model": simulator_model,
+            "prompt_variant": prompt_variant,
             "ts": datetime.now().isoformat(timespec="seconds"),
         })
 

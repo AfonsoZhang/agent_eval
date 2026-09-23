@@ -46,7 +46,7 @@ def _write_project(root: Path) -> Path:
 def _stub_trial(root: Path, calls: list[tuple[str, int]] | None = None):
     def run(task_dir, task_def, rubrics, persona_name, trial_idx,
             total_trials, cfg, judge, run_id, noise_overlay_kinds=None,
-            persona_override=None):
+            persona_override=None, prompt_variant=None):
         if calls is not None:
             calls.append((persona_name, trial_idx))
         node = "n1" if persona_name == "a" else "n2"

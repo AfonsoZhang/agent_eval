@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 
 CoverageKind = Literal[
     "flow_node", "flow_edge", "rubric_trigger", "probe", "interaction",
+    "node_opportunity", "node_action",
 ]
 EvidenceSource = Literal["observed", "declared"]
 

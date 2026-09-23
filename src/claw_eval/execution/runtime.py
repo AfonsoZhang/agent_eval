@@ -188,6 +188,7 @@ def run_one_trial(
     total_trials: int, cfg: dict[str, Any], judge: Any, run_id: str,
     noise_overlay_kinds: list[Any] | None = None, persona_override: Any = None,
     log: Callable[[str], None] | None = None,
+    prompt_variant: str | None = None,
 ) -> float:
     persona = persona_override or load_persona(
         task_dir / "personas" / f"{persona_name}.yaml",
@@ -216,6 +217,7 @@ def run_one_trial(
         sut_api_base=sut_cfg["api_base"], sut_api_key=sut_cfg["api_key"],
         simulator_api_base=simulator_cfg["api_base"],
         simulator_api_key=simulator_cfg["api_key"],
+        prompt_variant=prompt_variant,
     )
     result = grade_trace(trace_path, task, rubrics, judge, repo_root)
     result.persona_id = persona.id

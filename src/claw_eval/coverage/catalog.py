@@ -7,10 +7,12 @@ from ..models.flow import FlowDiagram
 from ..models.persona import PersonaScript
 from ..models.rubric import Rubric
 from .models import CoverageAtom, CoverageCatalog
+from .node_labeler import NodeDefinitions
 
 
 def build_catalog(flow: FlowDiagram | None, rubrics: Iterable[Rubric],
-                  scripts: Iterable[PersonaScript]) -> CoverageCatalog:
+                  scripts: Iterable[PersonaScript],
+                  node_defs: NodeDefinitions | None = None) -> CoverageCatalog:
     atoms: dict[str, CoverageAtom] = {}
     script_list = list(scripts)
     rubric_list = list(rubrics)
@@ -22,9 +24,12 @@ def build_catalog(flow: FlowDiagram | None, rubrics: Iterable[Rubric],
         atoms.setdefault(atom.id, atom)
 
     if flow is not None:
+        labelled_nodes = ({node.flow_node for node in node_defs.nodes}
+                          if node_defs is not None else set())
         observable_nodes = {
             node.id for node in flow.nodes
-            if has_state_flow or (node.rubric and node.rubric in rubric_ids)
+            if has_state_flow or node.id in labelled_nodes
+            or (node_defs is None and node.rubric and node.rubric in rubric_ids)
         }
         for node in flow.nodes:
             # v1 emits simulator state directly; v2 derives observations from
@@ -42,6 +47,11 @@ def build_catalog(flow: FlowDiagram | None, rubrics: Iterable[Rubric],
                 if has_declared_flow:
                     add(CoverageAtom(kind="flow_edge", key=key,
                                      source="declared", weight=1.5))
+
+    if node_defs is not None:
+        for node in node_defs.nodes:
+            add(CoverageAtom(kind=f"node_{node.kind}", key=node.flow_node,
+                             source="observed"))
 
     for rubric in rubric_list:
         if rubric.trigger is not None:
