@@ -102,7 +102,8 @@ def _run_one_trial(task_dir: Path, task_def: TaskDefinition, rubrics,
                    persona_name: str, trial_idx: int, total_trials: int,
                    cfg: dict, judge, run_id: str,
                    noise_overlay_kinds: list = None,
-                   persona_override=None) -> float:
+                   persona_override=None,
+                   prompt_variant: str | None = None) -> float:
     """跑一个 trial(线程安全:每个 trial 各自的 trace 路径)。
 
     输出落到 traces/<run_id>/ 子目录,便于按 run 分组回归对比。
@@ -111,6 +112,9 @@ def _run_one_trial(task_dir: Path, task_def: TaskDefinition, rubrics,
                         noise_rate 强制为 1.0,kinds 用 overlay 配置(每轮必加噪)。
     persona_override:   若非 None,直接用这个 Persona 对象(--dimensions 模式
                         从 persona_factory 生成的实例),persona_name 仍用 id。
+    prompt_variant:     若非 None,只是把变体名透传进 trace 的 dialogue_start
+                        事件做标注;task_def 的 Prompt 本身应已由调用方
+                        (batch --prompt-variant)替换好。
     """
     from .execution.runtime import run_one_trial
 
@@ -124,6 +128,7 @@ def _run_one_trial(task_dir: Path, task_def: TaskDefinition, rubrics,
         total_trials=total_trials, cfg=cfg, judge=judge, run_id=run_id,
         noise_overlay_kinds=noise_overlay_kinds,
         persona_override=persona_override, log=log,
+        prompt_variant=prompt_variant,
     )
 
 
@@ -194,7 +199,11 @@ def batch(task: str = typer.Option(..., help="任务 id 或目录"),
           dimensions: str = typer.Option(
               "", help='JSON 5 维度比例字典 → persona_factory 独立采样生成 persona。'
                       '例:\'{"attitude":{"cooperative":60,"refuse":40},'
-                      '"age_range":{"30-39":100}}\'')):
+                      '"age_range":{"30-39":100}}\''),
+          prompt_variant: str = typer.Option(
+              None, "--prompt-variant",
+              help="用 tasks/<task>/variants/<name>.yaml 替换 Prompt(如 cropped);"
+                  "不传 = 用 task.yaml 里的完整 Prompt")):
     """跑「多 persona × N trials」,case 间并行;跑完自动出 dashboard。
 
     两种模式:
@@ -213,7 +222,7 @@ def batch(task: str = typer.Option(..., help="任务 id 或目录"),
             concurrency=concurrency, batch_size=batch_size, strategy=strategy,
             coverage_target=coverage_target, patience=patience, resume=resume,
             dashboard_out=dashboard_out, weights=weights_cfg,
-            dimensions=dimensions_cfg,
+            dimensions=dimensions_cfg, prompt_variant=prompt_variant,
         )
 
         def case_runner(**kwargs):
@@ -223,6 +232,7 @@ def batch(task: str = typer.Option(..., help="任务 id 或目录"),
                 kwargs["total_trials"], kwargs["cfg"], kwargs["judge"],
                 kwargs["run_id"], kwargs.get("noise_overlay_kinds"),
                 kwargs.get("persona_override"),
+                prompt_variant=kwargs.get("prompt_variant"),
             )
 
         result = execute_batch(

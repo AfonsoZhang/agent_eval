@@ -53,7 +53,8 @@ def initialize_run_session(
     run_id: str, strategy: str, prepared: PreparedBatchPlan,
     total: int, trials: int, concurrency: int, batch_size: int,
     coverage_target: float, patience: int, cfg: dict[str, Any], resume: bool,
-    rubrics: list[Any],
+    rubrics: list[Any], prompt_variant: str | None = None,
+    prompt_sha256: str = "",
 ) -> RunSession:
     repo_root, task_dir = Path(repo_root), Path(task_dir)
     run_dir = repo_root / "traces" / run_id
@@ -62,7 +63,8 @@ def initialize_run_session(
         repo_root=repo_root, task_dir=task_dir, run_id=run_id, task_id=task_id,
         strategy=strategy, total=total, trials=trials, concurrency=concurrency,
         batch_size=batch_size, coverage_target=coverage_target,
-        patience=patience, cfg=cfg,
+        patience=patience, cfg=cfg, prompt_variant=prompt_variant,
+        prompt_sha256=prompt_sha256,
     )
     if resume:
         if not manifest_path.exists():

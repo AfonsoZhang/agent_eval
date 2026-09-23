@@ -31,6 +31,7 @@ class BatchRunRequest(BaseModel):
     dashboard_out: bool = True
     weights: dict[str, float] = Field(default_factory=dict)
     dimensions: dict[str, dict[str, float]] = Field(default_factory=dict)
+    prompt_variant: str | None = None
 
     @model_validator(mode="after")
     def validate_strategy_contract(self):
@@ -96,12 +97,14 @@ def execute_batch(
     cancellation: CancellationToken | None = None,
 ) -> BatchRunResult:
     """Execute a complete batch without depending on CLI or HTTP adapters."""
+    import hashlib
     from datetime import datetime
 
     from ..coverage import build_run_snapshot, save_run_snapshot
     from ..graders import scoring
     from ..models.rubric import load_rubrics
     from ..models.task import TaskDefinition
+    from ..models.variant import apply_prompt_variant, load_prompt_variant
     from ..planners import CoverageStopPolicy
     from .planning import prepare_batch_plan
     from .progress import ExecutionEvent, emit_progress
@@ -121,6 +124,13 @@ def execute_batch(
     task_dir = (Path(request.task) if Path(request.task).is_dir()
                 else repo_root / "tasks" / request.task)
     task = TaskDefinition.from_yaml(task_dir / "task.yaml")
+    if request.prompt_variant:
+        variant = load_prompt_variant(task_dir, request.prompt_variant)
+        task = apply_prompt_variant(task, variant)
+    # Effective prompt actually handed to the SUT (post variant + variable
+    # rendering) — hashed here once so it lands in the manifest regardless of
+    # whether a variant was applied (no variant → hash of the full prompt).
+    prompt_sha256 = hashlib.sha256(task.rendered_prompt().encode("utf-8")).hexdigest()
     rubrics = load_rubrics(task_dir / "rubrics.yaml")
     cfg = load_models_config(repo_root, request.config)
     warning = configure_provider(cfg)
@@ -156,7 +166,8 @@ def execute_batch(
             total=request.total, trials=request.trials, concurrency=workers,
             batch_size=wave_size, coverage_target=request.coverage_target,
             patience=request.patience, cfg=cfg, resume=request.resume,
-            rubrics=rubrics,
+            rubrics=rubrics, prompt_variant=request.prompt_variant,
+            prompt_sha256=prompt_sha256,
         )
         state_path = session.run_dir / "run_state.json"
         transition_run_state(
@@ -186,6 +197,7 @@ def execute_batch(
                 noise_overlay_kinds=prepared.noise_overlay_for_idx.get(
                     plan.trial_index),
                 persona_override=persona_map.get(plan.trial_index), log=output,
+                prompt_variant=request.prompt_variant,
             )
             return (case_runner or run_one_trial)(**kwargs)
 
