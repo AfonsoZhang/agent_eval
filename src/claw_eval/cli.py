@@ -1159,7 +1159,10 @@ def verify_queue_cmd(
 @app.command("verify-nodes")
 def verify_nodes_cmd(
         run: str = typer.Option(..., help="run_id 或 traces/ 下的目录路径"),
-        task: str = typer.Option(..., help="任务 id 或目录")):
+        task: str = typer.Option(..., help="任务 id 或目录"),
+        queue: str = typer.Option(
+            "verify_queue.json",
+            help="run 目录下的队列文件;故障注入变体核验用 qc/qc_queue.json")):
     """§3.3 盲核:逐条显示对话与节点定义,人工判发生/没发生/无法判断。随时 q 退出。"""
     from .coverage.node_labeler import load_node_definitions
     from .coverage.verification import (
@@ -1170,9 +1173,9 @@ def verify_nodes_cmd(
     run_dir = Path(run) if Path(run).is_dir() else _ROOT / "traces" / run
     task_dir = _task_dir(task)
     defs = load_node_definitions(task_dir / "node_defs.yaml")
-    queue_path = run_dir / "verify_queue.json"
+    queue_path = run_dir / queue
     if defs is None or not queue_path.exists():
-        typer.echo("[error] 缺 node_defs.yaml 或 verify_queue.json(先跑 verify-queue)")
+        typer.echo(f"[error] 缺 node_defs.yaml 或 {queue_path}(先跑 verify-queue / qc-build)")
         raise typer.Exit(1)
     queue = load_queue(queue_path)
     if queue.defs_sha256 != defs.sha256():
@@ -1211,6 +1214,80 @@ def verify_nodes_cmd(
                 evidence_turns=turns, note=note))
             break
     typer.echo("本队列已核完。")
+
+
+def _labeler_for(cfg: dict, cache: bool):
+    from .coverage.node_labeler import NodeLabeler
+    from .execution.runtime import default_judge_cache_dir
+    step = _step_cfg(cfg, "node_labeler", fallback="judge")
+    return NodeLabeler(step["model"], temperature=step.get("temperature", 0.0),
+                       reasoning_effort=step.get("reasoning_effort"),
+                       api_base=step["api_base"], api_key=step["api_key"],
+                       cache_dir=(default_judge_cache_dir(_ROOT).parent / "node_labels"
+                                  if cache else None))
+
+
+def _qc_args(run: str, task: str):
+    from .coverage.node_labeler import load_node_definitions
+    run_dir = Path(run) if Path(run).is_dir() else _ROOT / "traces" / run
+    task_dir = _task_dir(task)
+    defs = load_node_definitions(task_dir / "node_defs.yaml")
+    if defs is None or not run_dir.exists():
+        typer.echo(f"[error] 缺 {task_dir / 'node_defs.yaml'} 或 run 目录 {run_dir}")
+        raise typer.Exit(1)
+    return run_dir, task_dir, defs
+
+
+@app.command("qc-build")
+def qc_build_cmd(run: str = typer.Option(..., help="run_id 或目录"),
+                 task: str = typer.Option(..., help="任务 id 或目录"),
+                 limit: int = typer.Option(20, help="来源对话上限"),
+                 force: bool = typer.Option(False, help="覆盖已有质控样本(慎用)")):
+    """§3.3 D:生成 I1 变体(删探针轮)与变体有效性核验队列 qc/qc_queue.json。"""
+    from .coverage.qc_run import build_qc
+    run_dir, task_dir, defs = _qc_args(run, task)
+    try:
+        queue = build_qc(run_dir, task_dir, defs, limit=limit, force=force)
+    except FileExistsError as exc:
+        typer.echo(f"[error] {exc}")
+        raise typer.Exit(1)
+    typer.echo(json.dumps(queue.counts, ensure_ascii=False))
+    typer.echo("下一步: verify-nodes --queue qc/qc_queue.json 核验变体;qc-label 标注")
+
+
+@app.command("qc-label")
+def qc_label_cmd(run: str = typer.Option(..., help="run_id 或目录"),
+                 task: str = typer.Option(..., help="任务 id 或目录"),
+                 config: str = typer.Option(None, help="models 配置 yaml"),
+                 limit: int = typer.Option(20, help="I0a / 声明对照的来源对话上限")):
+    """§3.3 D:标注 I1 变体,并绕缓存做 I0a 重跑与声明对照(真实/错误声明)。"""
+    from .coverage.qc_run import label_qc
+    run_dir, task_dir, defs = _qc_args(run, task)
+    cfg = _load_models_cfg(config)
+    stats = label_qc(run_dir, task_dir, defs, _labeler_for(cfg, cache=True),
+                     _labeler_for(cfg, cache=False), limit=limit)
+    typer.echo(json.dumps(stats, ensure_ascii=False))
+
+
+@app.command("qc-summary")
+def qc_summary_cmd(run: str = typer.Option(..., help="run_id 或目录"),
+                   task: str = typer.Option(..., help="任务 id 或目录"),
+                   limit: int = typer.Option(20, help="与 qc-label 一致"),
+                   out: str = typer.Option("", help="JSON 输出(默认 reports/qc_<run>.json)")):
+    """§3.3 D 汇总:I1 成对正确率、I0a 目标改变率(门槛)与声明对照(描述)。"""
+    from .coverage.qc_run import summarize_qc
+    run_dir, task_dir, defs = _qc_args(run, task)
+    summary = summarize_qc(run_dir, task_dir, defs,
+                           _verdict_store(task_dir).load(defs.sha256()), limit=limit)
+    i1, i0a = summary["i1"], summary["i0a"] or {}
+    typer.echo(f"I1: 有效 {i1['n_valid']} 正确率 {i1['rate']} → {i1['gate']}"
+               f"(待核/未标 {summary['i1_pending_items']})")
+    typer.echo(f"I0a: n={i0a.get('n')} 目标改变率 {i0a.get('rate')} → {i0a.get('gate')}")
+    typer.echo(f"声明对照: {summary['declaration_contrast']}")
+    out_path = Path(out) if out else _ROOT / "reports" / f"qc_{run_dir.name}.json"
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+    typer.echo(f"已写 {out_path}")
 
 
 @app.command("e4-pilot")
