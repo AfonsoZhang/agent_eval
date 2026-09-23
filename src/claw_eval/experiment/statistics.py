@@ -112,6 +112,25 @@ def cluster_paired_bootstrap(deltas_by_cluster: Mapping[str, Sequence[float]],
     }
 
 
+def sign_test_p(n_positive: int, n_negative: int) -> float | None:
+    """Exact two-sided sign test p-value (H0: P(positive) = 0.5).
+
+    Ties (zero deltas) must already be dropped by the caller. Returns ``None``
+    when there is no non-tied pair. This is a *supplementary* statistic for
+    zero-variance cases where the cluster bootstrap is degenerate: it treats
+    every pair as independent and therefore ignores within-cluster
+    correlation, so it must not be reported as the primary significance test.
+    """
+    if n_positive < 0 or n_negative < 0:
+        raise ValueError("counts must be non-negative")
+    total = n_positive + n_negative
+    if total == 0:
+        return None
+    smaller = min(n_positive, n_negative)
+    tail = sum(math.comb(total, i) for i in range(smaller + 1))
+    return min(1.0, 2 * tail / (2 ** total))
+
+
 def benjamini_hochberg(p_values: Sequence[float]) -> list[float]:
     """Return FDR-adjusted p-values in the original input order."""
     if any(p < 0 or p > 1 for p in p_values):

@@ -101,3 +101,16 @@ def test_cluster_paired_bootstrap_rejects_empty_input():
         cluster_paired_bootstrap({"c0": [0.1]}, samples=0)
     with pytest.raises(ValueError):
         cluster_paired_bootstrap({"c0": [0.1]}, confidence=1.5)
+
+
+def test_sign_test_p_exact_two_sided():
+    from claw_eval.experiment.statistics import sign_test_p
+
+    assert sign_test_p(0, 0) is None
+    # 全部同向:2 * 0.5^n
+    assert sign_test_p(8, 0) == pytest.approx(2 * 0.5 ** 8)
+    assert sign_test_p(0, 8) == pytest.approx(2 * 0.5 ** 8)
+    # 对称输入结果相同,且 5/5 这种均分应为 1.0
+    assert sign_test_p(5, 5) == pytest.approx(1.0)
+    # 6 正 1 负:2 * (C(7,0)+C(7,1)) / 2^7
+    assert sign_test_p(6, 1) == pytest.approx(2 * (1 + 7) / 128)

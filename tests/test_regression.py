@@ -3,7 +3,7 @@
 显著性判定改成了配对(cluster, trial)+ cluster bootstrap + BH 校正,因此下面
 的 fixture 大多需要多个 cluster(script_id/persona_id)、多个 trial(体现在
 trace_path 的 `_t<N>` 后缀里)才能拿到 "improve"/"regress"/"flat" 判定;
-只有 1 个 cluster 时统一判定为 "insufficient"(样本不足以做显著性检验),这
+只有 1 个 cluster 时判 "insufficient-n"(样本不足以做显著性检验),这
 是本次改造的核心行为变化——旧版单看均值差,噪音会被误判成回归/改进。
 """
 from __future__ import annotations
@@ -169,15 +169,15 @@ def test_compute_detects_regression():
     assert rep.n_regressions == 1
 
 
-def test_compute_single_cluster_is_insufficient_even_with_large_delta():
-    """(b) 只有 1 个 cluster(单 persona)时,即使 delta 远超阈值也判 insufficient
+def test_compute_single_cluster_is_insufficient_n_even_with_large_delta():
+    """(b) 只有 1 个 cluster(单 persona)时,即使 delta 远超阈值也判 insufficient-n
     —— 没有跨 cluster 的重复,无法估计方差,不能宣称"显著"。"""
     old, new = _paired("t", "flow.y", "completion",
                        n_clusters=1, n_trials=3,
                        old_score=0.2, new_score=0.8, noise=0.0, seed=1)
     rep = compute_regression(old, new, task_id="t")
     flow_y = next(r for r in rep.by_rubric if r.rubric_id == "flow.y")
-    assert flow_y.significance == "insufficient"
+    assert flow_y.significance == "insufficient-n"
     assert flow_y.n_clusters == 1
     assert flow_y.p_value is None
     assert flow_y.q_value is None
@@ -230,7 +230,7 @@ def test_compute_excludes_pairs_where_rubric_untriggered_on_one_side():
     # 但配对层只剩 p1 这一对(p2 因 new 未触发被剔除)
     assert flow_d.n_pairs == 1
     assert flow_d.n_clusters == 1
-    assert flow_d.significance == "insufficient"
+    assert flow_d.significance == "insufficient-n"
 
 
 def test_trial_fallback_pairs_by_order_of_occurrence():
@@ -372,7 +372,7 @@ def test_terminal_output_includes_overview_and_arrows():
                        n_clusters=5, n_trials=2,
                        old_score=0.2, new_score=0.9, noise=0.02, seed=13)
     # 追加一个只有 1 个 cluster 的 rubric("lonely.rubric" 只在 p1 的两个 trial
-    # 上出现,即 old[:2]/new[:2]),验证 insufficient 单独列出而不是混进箭头列表
+    # 上出现,即 old[:2]/new[:2]),验证 insufficient-n 单独列出而不是混进箭头列表
     for r in old[:2]:
         r.rubric_scores.append(RubricScore(
             rubric_id="lonely.rubric", dimension="completion", method="m",
@@ -436,3 +436,65 @@ def test_bootstrap_reproducible_across_hash_seeds():
             env={"PYTHONHASHSEED": hash_seed, "PATH": ""})
         outs.add(proc.stdout.strip())
     assert len(outs) == 1
+
+
+# ------------------- consistent-flip vs insufficient-n -------------------
+
+def _flip_pair(rubric_id: str, old_score: float, new_score: float,
+               n_clusters: int, n_trials: int = 2):
+    """所有配对都从 old_score 变到 new_score —— 零方差、方向一致。"""
+    old: list[GradingResult] = []
+    new: list[GradingResult] = []
+    for c in range(1, n_clusters + 1):
+        for t in range(1, n_trials + 1):
+            persona = f"p{c}"
+            tp = f"traces/x/t_{persona}_t{t}.jsonl"
+            old.append(_result("t", persona, old_score, old_score >= 0.6,
+                               [(rubric_id, "completion", old_score, True)],
+                               trace_path=tp))
+            new.append(_result("t", persona, new_score, new_score >= 0.6,
+                               [(rubric_id, "completion", new_score, True)],
+                               trace_path=tp))
+    return old, new
+
+
+def test_zero_variance_consistent_flip_is_split_out_with_sign_test():
+    """每个配对都 0 → 1:bootstrap 退化(p_value=None),不判 improve,
+    但也不该和「样本不足」混为一谈 —— 单列 consistent-flip + 符号检验 p。"""
+    old, new = _flip_pair("flow.flip", 0.0, 1.0, n_clusters=4, n_trials=2)
+    rep = compute_regression(old, new, task_id="t")
+    rd = next(r for r in rep.by_rubric if r.rubric_id == "flow.flip")
+
+    assert rd.p_value is None                 # bootstrap 仍退化
+    assert rd.significance == "consistent-flip"
+    assert rd.n_pairs == 8 and rd.n_clusters == 4
+    assert rd.n_positive == 8 and rd.n_negative == 0
+    assert rd.sign_p_value is not None and rd.sign_p_value < 0.01
+    # 不进改进/退化计数 —— 仍然没宣称显著
+    assert rep.n_improvements == 0 and rep.n_regressions == 0
+
+
+def test_zero_variance_no_change_stays_insufficient_n():
+    """零方差但 delta 全为 0(没有变化)不是一致翻转,仍是 insufficient-n。"""
+    old, new = _flip_pair("flow.same", 0.5, 0.5, n_clusters=3)
+    rep = compute_regression(old, new, task_id="t")
+    rd = next(r for r in rep.by_rubric if r.rubric_id == "flow.same")
+    assert rd.significance == "insufficient-n"
+    assert rd.n_positive == 0 and rd.n_negative == 0
+    assert rd.sign_p_value is None
+
+
+def test_consistent_flip_requires_multiple_clusters():
+    """单 cluster 的一致翻转仍判 insufficient-n —— 没有跨簇重复。"""
+    old, new = _flip_pair("flow.lonely", 0.0, 1.0, n_clusters=1, n_trials=3)
+    rep = compute_regression(old, new, task_id="t")
+    rd = next(r for r in rep.by_rubric if r.rubric_id == "flow.lonely")
+    assert rd.significance == "insufficient-n"
+    assert rd.sign_p_value is None
+
+
+def test_terminal_output_lists_consistent_flip_separately():
+    old, new = _flip_pair("flow.flip", 0.0, 1.0, n_clusters=4, n_trials=2)
+    text = format_regression_terminal(compute_regression(old, new, task_id="t"))
+    assert "方向一致但零方差" in text
+    assert "flow.flip" in text and "符号检验 p=" in text

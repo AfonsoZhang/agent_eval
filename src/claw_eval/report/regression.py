@@ -11,6 +11,13 @@
 cluster = script_id(没有则退回 persona_id);trial 优先从 trace_path 文件名
 里的 `_t(\\d+)` 解析,解析不到则按该 cluster 内出现顺序编号(1,2,3...)。
 
+bootstrap 退化(重采样分布零方差,p_value 为 None)时不判显著,但分两类:
+`consistent-flip` —— 配对 ≥2、cluster ≥2 且所有非零 delta 同向(典型是「每个
+配对都从 0 变 1」),附**精确符号检验** p 值作补充证据(双侧,H0: p=0.5;它把
+每个配对当独立,忽略簇内相关,只能当旁证,不作主判据);`insufficient-n` ——
+其余情况(配对 <2、cluster <2、方向不一致或全零)。这么拆是因为一致翻转与
+真正的样本不足证据强度不同,混一个标签会把真实改进埋掉。
+
 按维度(by_dimension)与按 persona(by_persona)仍是不配对的描述性统计,不
 产出显著性判定,也没有对应单测——如需要可复用本文件的配对/bootstrap 逻辑
 扩展。
@@ -23,7 +30,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-from ..experiment.statistics import benjamini_hochberg, cluster_paired_bootstrap
+from ..experiment.statistics import (benjamini_hochberg, cluster_paired_bootstrap,
+                                     sign_test_p)
 from ..models.trace import GradingResult, RubricScore
 from .aggregate import aggregate
 
@@ -40,7 +48,8 @@ class RubricDiff:
     old_avg: float | None
     new_avg: float | None
     delta: float | None
-    significance: str          # improve / regress / flat / insufficient / added / removed
+    significance: str          # improve / regress / flat / consistent-flip
+                               # / insufficient-n / added / removed
     old_n: int
     new_n: int
     n_pairs: int = 0
@@ -49,6 +58,9 @@ class RubricDiff:
     ci_high: float | None = None
     p_value: float | None = None
     q_value: float | None = None
+    n_positive: int = 0        # 非零 delta 里的正向配对数(符号检验用)
+    n_negative: int = 0
+    sign_p_value: float | None = None   # 仅 consistent-flip 填,补充证据
 
 
 @dataclass
@@ -155,8 +167,9 @@ def _rubric_deltas_by_cluster(rubric_id: str,
 
 def _classify(delta: float, q_value: float | None,
              threshold: float, alpha: float) -> str:
-    """improve/regress/flat —— 调用方需先排除 insufficient(n_pairs/n_clusters 不足
-    或 p_value 缺失)的情况,此处假定 delta/q_value 已可用于判定。"""
+    """improve/regress/flat —— 调用方需先排除 consistent-flip / insufficient-n
+    (n_pairs/n_clusters 不足或 p_value 缺失)的情况,此处假定 delta/q_value 已
+    可用于判定。"""
     if q_value is not None and q_value < alpha and abs(delta) >= threshold:
         return "improve" if delta > 0 else "regress"
     return "flat"
@@ -237,17 +250,22 @@ def compute_regression(old_results: list[GradingResult],
         if oa is None and na is not None:
             pending.append(dict(rubric_id=rid, dimension=dim, old_avg=oa, new_avg=na,
                                 old_n=on, new_n=nn, delta=None, n_pairs=0, n_clusters=0,
-                                ci_low=None, ci_high=None, p_value=None, sig="added"))
+                                ci_low=None, ci_high=None, p_value=None,
+                                n_positive=0, n_negative=0, sig="added"))
             continue
         if na is None and oa is not None:
             pending.append(dict(rubric_id=rid, dimension=dim, old_avg=oa, new_avg=na,
                                 old_n=on, new_n=nn, delta=None, n_pairs=0, n_clusters=0,
-                                ci_low=None, ci_high=None, p_value=None, sig="removed"))
+                                ci_low=None, ci_high=None, p_value=None,
+                                n_positive=0, n_negative=0, sig="removed"))
             continue
 
         deltas_by_cluster = _rubric_deltas_by_cluster(rid, common_keys, old_keyed, new_keyed)
         n_pairs = sum(len(v) for v in deltas_by_cluster.values())
         n_clusters = len(deltas_by_cluster)
+        flat_deltas = [d for v in deltas_by_cluster.values() for d in v]
+        n_positive = sum(1 for d in flat_deltas if d > 0)
+        n_negative = sum(1 for d in flat_deltas if d < 0)
         if n_pairs > 0:
             boot = cluster_paired_bootstrap(deltas_by_cluster, samples=samples, seed=seed)
             delta = round(boot["point"], 4)
@@ -261,7 +279,8 @@ def compute_regression(old_results: list[GradingResult],
         pending.append(dict(rubric_id=rid, dimension=dim, old_avg=oa, new_avg=na,
                             old_n=on, new_n=nn, delta=delta, n_pairs=n_pairs,
                             n_clusters=n_clusters, ci_low=ci_low, ci_high=ci_high,
-                            p_value=p_value, sig=None))
+                            p_value=p_value, n_positive=n_positive,
+                            n_negative=n_negative, sig=None))
 
     # BH 校正:家族 = 本报告里全部 p_value 非空的 rubric
     idx_with_p = [i for i, t in enumerate(pending) if t["p_value"] is not None]
@@ -273,10 +292,19 @@ def compute_regression(old_results: list[GradingResult],
         t.setdefault("q_value", None)
 
     for t in pending:
+        sign_p: float | None = None
         if t["sig"] in ("added", "removed"):
             sig = t["sig"]
         elif t["n_pairs"] < 2 or t["n_clusters"] < 2 or t["p_value"] is None:
-            sig = "insufficient"
+            # bootstrap 不可用。方向一致的零方差(每个配对都同向翻转)单列一类,
+            # 并给符号检验 p 值作旁证;其余仍是样本不足。
+            consistent = (t["n_pairs"] >= 2 and t["n_clusters"] >= 2
+                          and (t["n_positive"] == 0) != (t["n_negative"] == 0))
+            if consistent:
+                sig = "consistent-flip"
+                sign_p = sign_test_p(t["n_positive"], t["n_negative"])
+            else:
+                sig = "insufficient-n"
         else:
             sig = _classify(t["delta"], t["q_value"], threshold, alpha)
 
@@ -292,6 +320,8 @@ def compute_regression(old_results: list[GradingResult],
             n_pairs=t["n_pairs"], n_clusters=t["n_clusters"],
             ci_low=t["ci_low"], ci_high=t["ci_high"],
             p_value=t["p_value"], q_value=t["q_value"],
+            n_positive=t["n_positive"], n_negative=t["n_negative"],
+            sign_p_value=sign_p,
         ))
 
     # Persona(取并集) —— 描述性,不配对/不做显著性判定
@@ -358,9 +388,15 @@ def format_regression_terminal(rep: RegressionReport) -> str:
              f" 且 |delta|>={rep.threshold}):")
     has = False
     insufficient: list[str] = []
+    flips: list[str] = []
     for rd in rep.by_rubric:
-        if rd.significance == "insufficient":
+        if rd.significance == "insufficient-n":
             insufficient.append(rd.rubric_id)
+            continue
+        if rd.significance == "consistent-flip":
+            sp = f"{rd.sign_p_value:.4f}" if rd.sign_p_value is not None else "—"
+            flips.append(f"{rd.rubric_id}(delta={rd.delta:+.2f}, "
+                         f"{rd.n_positive}+/{rd.n_negative}-, 符号检验 p={sp})")
             continue
         if rd.significance == "flat":
             continue
@@ -380,6 +416,9 @@ def format_regression_terminal(rep: RegressionReport) -> str:
                      f"95%CI {ci_txt}  q={q_txt}")
     if not has:
         L.append("  (无显著变化)")
+    if flips:
+        L.append("  方向一致但零方差(bootstrap 退化,未判显著;符号检验仅作旁证): "
+                 + ", ".join(flips))
     if insufficient:
         L.append(f"  样本不足(n_pairs<2 或 n_clusters<2,未判定): {', '.join(insufficient)}")
 
