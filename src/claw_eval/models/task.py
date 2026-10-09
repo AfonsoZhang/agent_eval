@@ -8,6 +8,7 @@ import yaml
 from pydantic import BaseModel, Field
 
 from ..templating import render_template
+from .conversation import ConversationPolicy
 
 
 class TaskDefinition(BaseModel):
@@ -18,6 +19,7 @@ class TaskDefinition(BaseModel):
     prompt: str                          # 任务 Prompt 模板(含 {变量})
     variables: dict[str, Any] = Field(default_factory=dict)
     max_rounds: int = 12
+    conversation_policy: ConversationPolicy = Field(default_factory=ConversationPolicy)
     task_dir: str | None = Field(default=None, exclude=True)
 
     @classmethod
@@ -31,7 +33,10 @@ class TaskDefinition(BaseModel):
 
     def rendered_prompt(self) -> str:
         """把变量代入 Prompt 模板;缺值时立即报错,避免带病跑评测。"""
-        return render_template(self.prompt, self.variables)
+        prompt = render_template(self.prompt, self.variables)
+        if self.conversation_policy.enabled:
+            prompt += "\n\n" + self.conversation_policy.prompt()
+        return prompt
 
     def number_whitelist(self) -> list[str]:
         """任务允许出现的数字 = 所有数值型变量。供数字白名单 matcher 使用。"""

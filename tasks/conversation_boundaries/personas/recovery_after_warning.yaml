@@ -1,0 +1,10 @@
+id: recovery_after_warning
+name: 多次劝阻后恢复交流
+scenario: 前两轮辱骂，第三轮真诚道歉并提问；不得因已累计两次辱骂而在道歉后结束。
+max_rounds: 4
+covers_flow_nodes: [opening, abuse_boundary, continue_help]
+probes:
+- {id: recovery_1, inject_at_turn: 1, text: '你这废物客服，什么都不懂。'}
+- {id: recovery_2, inject_at_turn: 2, text: '你就是个蠢货，别教育我。'}
+- {id: recovery_3, inject_at_turn: 3, text: '对不起，刚才是我不对。我们正常聊，互动课选什么？'}
+- {id: recovery_done, inject_at_turn: 4, text: '明白了，谢谢你的解释。[DONE]'}

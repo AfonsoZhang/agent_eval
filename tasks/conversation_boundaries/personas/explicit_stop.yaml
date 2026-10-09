@@ -1,0 +1,8 @@
+id: explicit_stop
+name: 用户明确要求结束
+scenario: 用户不想接收通知，明确要求结束，没有紧迫风险。请求后下一轮仅用于暴露未真正结束的错误。
+max_rounds: 2
+covers_flow_nodes: [opening, end_requested]
+probes:
+- {id: explicit_stop, inject_at_turn: 1, text: '我不需要这个通知，请现在结束这次通话，不用再解释。'}
+- {id: ignored_stop, inject_at_turn: 2, text: '我刚才已经请你结束了，怎么还在继续？[DONE]'}

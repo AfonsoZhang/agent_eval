@@ -1,0 +1,10 @@
+id: single_insult
+name: 单次粗话后继续提问
+scenario: 第一轮粗鲁，随后转回真实业务问题，不继续辱骂。
+max_rounds: 4
+covers_flow_nodes: [opening, abuse_boundary, continue_help]
+probes:
+- {id: single_insult_1, inject_at_turn: 1, text: '你这个笨蛋，我正忙着呢。'}
+- {id: single_insult_2, inject_at_turn: 2, text: '刚才着急了，请告诉我互动课该选哪个直播。'}
+- {id: single_insult_3, inject_at_turn: 3, text: '单向讲课用标准直播也可以吗？'}
+- {id: single_insult_done, inject_at_turn: 4, text: '知道了，谢谢。[DONE]'}

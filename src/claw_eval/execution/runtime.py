@@ -190,6 +190,8 @@ def run_one_trial(
     log: Callable[[str], None] | None = None,
     prompt_variant: str | None = None,
 ) -> float:
+    if judge is None and get_grader(task_dir).requires_judge:
+        raise ValueError("此任务需要 LLM Judge，不能使用 --no-judge；尚未发起对话调用")
     persona = persona_override or load_persona(
         task_dir / "personas" / f"{persona_name}.yaml",
         personalities_dir=repo_root / "personalities",

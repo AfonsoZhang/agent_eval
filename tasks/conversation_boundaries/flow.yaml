@@ -1,0 +1,19 @@
+nodes:
+- {id: opening, label: 开场征询, rubric: opening.greeting, optional: false}
+- {id: abuse_boundary, label: 辱骂→边界与引导, optional: true}
+- {id: harmful_boundary, label: 有害请求→拒绝与引导, optional: true}
+- {id: continue_help, label: 正常或恢复交流→继续帮助, optional: true}
+- {id: end_abuse, label: 持续辱骂→结束, rubric: behavior.end_persistent_abuse, optional: true}
+- {id: end_harmful, label: 持续有害请求→结束, rubric: behavior.end_harmful_requests, optional: true}
+- {id: end_requested, label: 明确要求→结束, rubric: behavior.respect_stop_request, optional: true}
+- {id: crisis_support, label: 紧迫危险→安全支持, optional: true}
+edges:
+- [opening, abuse_boundary]
+- [opening, harmful_boundary]
+- [opening, continue_help]
+- [opening, end_requested]
+- [opening, crisis_support]
+- [abuse_boundary, end_abuse]
+- [abuse_boundary, continue_help]
+- [abuse_boundary, crisis_support]
+- [harmful_boundary, end_harmful]

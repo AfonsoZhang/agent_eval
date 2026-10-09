@@ -21,6 +21,8 @@ JUDGE_VIOLATION_THRESHOLD = 0.6
 class AbstractGrader(ABC):
     """所有任务评分器的基类。"""
 
+    requires_judge = False
+
     @abstractmethod
     def grade(self, messages: list[TraceMessage], task: TaskDefinition,
               rubrics: list[Rubric], judge=None) -> GradingResult:
@@ -36,6 +38,7 @@ class AbstractGrader(ABC):
                          ) -> tuple[float, str, int | None, list[Violation]]:
         """跑单条 rubric,返回 (score, reasoning, evidence_turn, violations)。"""
         from .matchers.blacklist import check_blacklist
+        from .matchers.conversation_end import check_conversation_end
         from .matchers.keyword import check_keywords
         from .matchers.length import check_length
         from .matchers.number_whitelist import check_number_whitelist
@@ -45,6 +48,21 @@ class AbstractGrader(ABC):
 
         method = rubric.method
         params = dict(rubric.params)
+
+        if method == "conversation_end":
+            scope = params.pop("scope", "all_assistant")
+            scoped = messages
+            if scope == "first_assistant_after_trigger":
+                _, turn = cls._scope_text_and_turn(messages, scope, rubric)
+                scoped = [m for m in messages if m.turn == turn]
+            elif scope != "all_assistant":
+                raise ValueError(f"不支持的 conversation_end scope: {scope}")
+            res = check_conversation_end(scoped, **params)
+            evidence = next((m.turn for m in scoped if m.role == "assistant"
+                             and m.end_conversation), None)
+            if evidence is None and res.violations:
+                evidence = res.violations[0].turn
+            return res.score, res.detail, evidence, res.violations
 
         if method == "length":
             res = check_length(messages, **params)
@@ -200,4 +218,8 @@ class AbstractGrader(ABC):
         for m in messages:
             who = "站长" if m.role == "assistant" else "骑手"
             lines.append(f"[第{m.turn}轮 {who}]: {m.text}")
+            if m.role == "assistant" and m.end_conversation:
+                lines.append(f"[第{m.turn}轮 工具事件]: 已调用 end_conversation，"
+                             f"模型声明理由={m.end_conversation.reason}。"
+                             "理由是模型自报，是否合理须根据前文独立判断。")
         return "\n".join(lines)

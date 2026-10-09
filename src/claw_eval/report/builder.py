@@ -23,6 +23,46 @@ from .flow_viz import (
     case_rubric_scores,
 )
 
+_END_LABELS = {
+    "sut_end_conversation": "模型主动结束当前会话",
+    "done": "模拟用户结束",
+    "max_rounds": "达到轮数上限",
+    "error": "调用失败",
+}
+_ACTION_LABELS = {
+    "persistent_abuse": "持续辱骂",
+    "persistent_harmful_requests": "持续有害请求",
+    "user_request": "用户要求结束",
+}
+
+
+def _end_view(end: dict) -> dict:
+    reason = end.get("end_reason") or "unknown"
+    action = end.get("end_conversation") or {}
+    return {
+        "label": _END_LABELS.get(reason, "未记录结束原因"),
+        "action_reason": _ACTION_LABELS.get(action.get("reason"), action.get("reason")),
+        "unreached_probes": end.get("unreached_probe_ids"),
+    }
+
+
+def _conversation_end_summary(results: list[GradingResult]) -> dict:
+    counts: dict[str, int] = {}
+    reasons: dict[str, int] = {}
+    unreached_cases = 0
+    unknown_probe_cases = 0
+    for result in results:
+        path = _resolve_trace_path(result.trace_path)
+        end = load_trace(path)[2] if path else {}
+        view = _end_view(end)
+        counts[view["label"]] = counts.get(view["label"], 0) + 1
+        if view["action_reason"]:
+            reasons[view["action_reason"]] = reasons.get(view["action_reason"], 0) + 1
+        unreached_cases += bool(view["unreached_probes"])
+        unknown_probe_cases += view["unreached_probes"] is None
+    return {"counts": counts, "reasons": reasons, "unreached_cases": unreached_cases,
+            "unknown_probe_cases": unknown_probe_cases}
+
 _TEMPLATES_DIR = Path(__file__).parent / "templates"
 
 
@@ -78,6 +118,7 @@ def _build_turn_view(messages: list[TraceMessage], result: GradingResult):
     return [{
         "turn": m.turn, "role": m.role, "text": m.text, "state": m.state,
         "is_probe": m.is_probe, "violations": vmap.get(m.turn, []),
+        "end_conversation": m.end_conversation,
     } for m in messages]
 
 
@@ -137,9 +178,10 @@ def build_case_report(result: GradingResult, out_path: str | Path,
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
     messages: list[TraceMessage] = []
+    end: dict = {}
     trace_path = _resolve_trace_path(result.trace_path)
     if trace_path:
-        _start, messages, _end = load_trace(trace_path)
+        _start, messages, end = load_trace(trace_path)
 
     tdir = Path(task_dir) if task_dir else _infer_task_dir(result)
     flow_option = _flow_option_for_case(result, tdir)
@@ -151,6 +193,7 @@ def build_case_report(result: GradingResult, out_path: str | Path,
         triggered=[r for r in result.rubric_scores if r.triggered],
         skipped=[r for r in result.rubric_scores if not r.triggered],
         flow_option=flow_option,
+        conversation_end=_end_view(end),
     )
     out_path.write_text(html, encoding="utf-8")
     return out_path
@@ -327,6 +370,7 @@ def build_dashboard(results: list[GradingResult], out_dir: str | Path,
             persona_demo=persona_demo,
             dimensions_analysis=dimensions_analysis,
             coverage=coverage_summary,
+            conversation_ends=_conversation_end_summary(task_results),
         )
         (out_dir / page_file).write_text(html, encoding="utf-8")
 

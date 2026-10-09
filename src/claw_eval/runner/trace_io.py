@@ -57,5 +57,6 @@ def load_trace(path: str | Path) -> tuple[dict, list[TraceMessage], dict]:
                     state=ev.get("state"),
                     is_probe=ev.get("is_probe", False),
                     probe_id=ev.get("probe_id"),
+                    end_conversation=ev.get("end_conversation"),
                 ))
     return start, messages, end

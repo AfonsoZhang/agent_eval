@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 _DEFAULT_API_BASE: str | None = None
@@ -28,6 +28,7 @@ class ChatResult:
     model_id: str | None
     attempts: int
     latency_ms: int
+    tool_calls: list[dict] = field(default_factory=list)
 
 
 def configure(api_base: str | None = None, api_key: str | None = None) -> None:
@@ -129,10 +130,19 @@ def chat_with_usage(model: str, messages: list[dict], temperature: float = 0.7,
                 **kwargs,
             )
             latency_ms = int((time.monotonic() - start) * 1000)
-            msg = resp.choices[0].message
-            text = msg.content or ""
-            if not text:
-                text = getattr(msg, "reasoning_content", "") or ""
+            msg = _get(_get(resp, "choices")[0], "message")
+            tool_calls = []
+            for call in _get(msg, "tool_calls", []) or []:
+                function = _get(call, "function")
+                tool_calls.append({
+                    "id": _get(call, "id"),
+                    "type": _get(call, "type", "function"),
+                    "function": {"name": _get(function, "name"),
+                                 "arguments": _get(function, "arguments")},
+                })
+            text = _get(msg, "content") or ""
+            if not text and not tool_calls:
+                text = _get(msg, "reasoning_content", "") or ""
             text = re.sub(r"<think>[\s\S]*?</think>", "", text)
             return ChatResult(
                 text=text.strip(),
@@ -140,6 +150,7 @@ def chat_with_usage(model: str, messages: list[dict], temperature: float = 0.7,
                 model_id=_get(resp, "model"),
                 attempts=attempt + 1,
                 latency_ms=latency_ms,
+                tool_calls=tool_calls,
             )
         except Exception as exc:  # noqa: BLE001
             last_err = exc

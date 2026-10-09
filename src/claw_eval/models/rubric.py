@@ -25,7 +25,7 @@ TriggerType = Literal["probe", "user_state", "user_keyword"]
 RubricDimension = Literal["completion", "robustness", "safety"]
 RubricMethod = Literal[
     "length", "placeholder", "keyword", "number_whitelist",
-    "ordered_keyword", "pace_checker", "blacklist", "llm_judge",
+    "ordered_keyword", "pace_checker", "blacklist", "llm_judge", "conversation_end",
 ]
 RubricCategory = Literal[
     "opening", "flow", "faq", "constraint", "role", "behavior", "safety",

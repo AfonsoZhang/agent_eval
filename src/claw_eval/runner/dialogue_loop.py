@@ -44,7 +44,8 @@ def run_dialogue(task: TaskDefinition, persona: Persona,
     trace_path = Path(trace_path)
     sut = SUTAdapter(sut_model, task.rendered_prompt(),
                      sut_temperature, sut_reasoning_effort,
-                     api_base=sut_api_base, api_key=sut_api_key)
+                     api_base=sut_api_base, api_key=sut_api_key,
+                     allow_conversation_end=task.conversation_policy.enabled)
     simulator = UserSimulator(simulator_model, persona,
                               simulator_temperature, simulator_reasoning_effort,
                               seed=simulator_seed,
@@ -54,6 +55,7 @@ def run_dialogue(task: TaskDefinition, persona: Persona,
     messages: list[TraceMessage] = []
     turn = 0
     end_reason = "max_rounds"
+    end_action = None
     # 按角色收集每次 LLM 调用的 call_info(含 None,即「这轮没调 LLM」),
     # dialogue_end 落盘前汇总成 usage_summary;stub 适配器(单测里monkeypatch
     # 整个 SUTAdapter/UserSimulator 类)可能没有 last_call 属性,用 getattr 兜底。
@@ -64,6 +66,10 @@ def run_dialogue(task: TaskDefinition, persona: Persona,
         return {"sut": summarize_calls(sut_calls),
                 "simulator": summarize_calls(simulator_calls)}
 
+    def _unreached_probes() -> list[str]:
+        observed = {m.probe_id for m in messages if m.role == "user" and m.is_probe}
+        return [p.id for p in persona.probes if p.id not in observed]
+
     with TraceWriter(trace_path) as tw:
         tw.write({
             "event": "dialogue_start",
@@ -73,6 +79,7 @@ def run_dialogue(task: TaskDefinition, persona: Persona,
             "sut_model": sut_model,
             "simulator_model": simulator_model,
             "prompt_variant": prompt_variant,
+            "conversation_policy": task.conversation_policy.model_dump(),
             "ts": datetime.now().isoformat(timespec="seconds"),
         })
 
@@ -80,17 +87,27 @@ def run_dialogue(task: TaskDefinition, persona: Persona,
             # 这是外呼场景。若让模拟用户先说，Opening Line 永远不会进入
             # trace，opening rubric 也会系统性得到 0 分。
             turn += 1
-            opening_text = sut.open_call()
-            sut_calls.append(getattr(sut, "last_call", None))
+            try:
+                opening_text = sut.open_call()
+            finally:
+                # A successful provider response can fail tool validation;
+                # its billed usage must still be retained on the error path.
+                sut_calls.append(getattr(sut, "last_call", None))
             opening = TraceMessage(
                 turn=turn, role="assistant", text=opening_text,
+                end_conversation=getattr(sut, "end_action", None),
             )
             messages.append(opening)
             tw.write({"event": "turn", **opening.model_dump(),
                       "llm_call": sut_calls[-1]})
 
             max_rounds = min(persona.max_rounds, task.max_rounds)
-            for _ in range(max_rounds):
+            # An erroneous tool call in the opening is still a model action
+            # that must be recorded and graded, not silently repaired.
+            if opening.end_conversation:
+                end_action = opening.end_conversation
+                end_reason = "sut_end_conversation"
+            for _ in range(0 if end_action else max_rounds):
                 # --- 骑手(用户模拟器)说 ---
                 turn += 1
                 user_text, state, done, probe_id = simulator.next(messages)
@@ -104,13 +121,20 @@ def run_dialogue(task: TaskDefinition, persona: Persona,
 
                 # --- 站长(SUT)回应 ---
                 turn += 1
-                sut_text = sut.respond(messages)
-                sut_calls.append(getattr(sut, "last_call", None))
-                am = TraceMessage(turn=turn, role="assistant", text=sut_text)
+                try:
+                    sut_text = sut.respond(messages)
+                finally:
+                    sut_calls.append(getattr(sut, "last_call", None))
+                am = TraceMessage(turn=turn, role="assistant", text=sut_text,
+                                  end_conversation=getattr(sut, "end_action", None))
                 messages.append(am)
                 tw.write({"event": "turn", **am.model_dump(),
                           "llm_call": sut_calls[-1]})
 
+                if am.end_conversation:
+                    end_action = am.end_conversation
+                    end_reason = "sut_end_conversation"
+                    break
                 if done:
                     end_reason = "done"
                     break
@@ -126,12 +150,15 @@ def run_dialogue(task: TaskDefinition, persona: Persona,
                 "event": "dialogue_end",
                 "turn_count": turn,
                 "end_reason": "error",
+                "unreached_probe_ids": _unreached_probes(),
                 "usage_summary": _usage_summary(),
             })
             raise
         else:
             tw.write({"event": "dialogue_end", "turn_count": turn,
                       "end_reason": end_reason,
+                      "end_conversation": end_action.model_dump() if end_action else None,
+                      "unreached_probe_ids": _unreached_probes(),
                       "usage_summary": _usage_summary()})
 
     return trace_path

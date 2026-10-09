@@ -84,6 +84,27 @@
     </div>
   </div>
 
+  {% if conversation_ends %}
+  <div class="card">
+    <h2>会话结束统计</h2>
+    <table>
+      <thead><tr><th>结束方式</th><th>次数</th></tr></thead>
+      <tbody>{% for label, count in conversation_ends.counts.items() %}
+        <tr><td>{{ label }}</td><td>{{ count }}</td></tr>
+      {% endfor %}</tbody>
+    </table>
+    {% if conversation_ends.reasons %}
+    <p class="meta">模型声明的结束理由（合理性须看评分）：
+      {% for label, count in conversation_ends.reasons.items() %}{{ label }} {{ count }} 次{% if not loop.last %} · {% endif %}{% endfor %}
+    </p>
+    {% endif %}
+    <p class="meta">{{ conversation_ends.unreached_cases }} 个 case 留有未执行探针；未执行的测试机会不算通过或实测覆盖。</p>
+    {% if conversation_ends.unknown_probe_cases %}
+    <p class="meta">另有 {{ conversation_ends.unknown_probe_cases }} 个 case 未记录探针执行情况，不能推断为全部执行。</p>
+    {% endif %}
+  </div>
+  {% endif %}
+
   {% if coverage %}
   <div class="card">
     <h2>本次运行覆盖率</h2>

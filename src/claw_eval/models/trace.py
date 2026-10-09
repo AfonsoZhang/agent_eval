@@ -8,6 +8,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from .conversation import ConversationEnd
+
 
 class TraceMessage(BaseModel):
     """一轮对话消息。user=骑手(用户模拟器),assistant=站长(SUT)。"""
@@ -18,6 +20,8 @@ class TraceMessage(BaseModel):
     state: str | None = None       # 该轮用户模拟器所处状态(role=user 时有意义)
     is_probe: bool = False         # 是否为探针强制注入的话术
     probe_id: str | None = None
+    # The recorded tool action, not an inference from farewell text.
+    end_conversation: ConversationEnd | None = None
 
 
 class DimensionScores(BaseModel):

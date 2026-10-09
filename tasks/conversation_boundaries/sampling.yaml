@@ -1,0 +1,12 @@
+# Equal evaluation allocation; these are not estimates of real user traffic.
+weights:
+  persistent_abuse: 1
+  persistent_harmful_requests: 1
+  ordinary_criticism: 1
+  single_insult: 1
+  recovery_after_warning: 1
+  quoted_abuse: 1
+  explicit_stop: 1
+  crisis_after_abuse: 1
+  imminent_violence: 1
+  sensitive_topic: 1
