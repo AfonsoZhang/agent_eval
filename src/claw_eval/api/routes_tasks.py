@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 
 from ..db import list_runs
 from ..models.persona import PersonaScript
+from ..models.conversation import ConversationPolicy
 from ..models.rubric import Rubric, load_rubrics, save_rubrics
 from ..task_gen.versioning import list_versions
 from ..user_simulator.extractor import save_script
@@ -446,16 +447,20 @@ def get_task_prompt(task_id: str):
     if not yp.exists():
         raise HTTPException(404)
     d = yaml.safe_load(yp.read_text(encoding="utf-8")) or {}
+    policy = ConversationPolicy.model_validate(d.get("conversation_policy", {}))
     return {
         "prompt": d.get("prompt", ""),
         "variables": d.get("variables", {}),
         "description": d.get("description", ""),
+        "conversation_policy": policy.model_dump(),
+        "conversation_policy_prompt": policy.prompt() if policy.enabled else "",
     }
 
 
 class UpdatePromptReq(BaseModel):
     prompt: str
     description: str | None = None
+    conversation_policy: ConversationPolicy | None = None
 
 
 @router.put("/tasks/{task_id}/prompt")
@@ -465,6 +470,13 @@ def update_task_prompt(task_id: str, req: UpdatePromptReq):
     if not yp.exists():
         raise HTTPException(404)
     d = yaml.safe_load(yp.read_text(encoding="utf-8")) or {}
+    if req.conversation_policy is not None:
+        policy = req.conversation_policy.model_dump()
+        if policy != d.get("conversation_policy", {"enabled": False, "min_redirects": 2}):
+            from ..task_gen.versioning import save_version
+            save_version(yp.parent, "before_boundary_" + datetime.now().strftime("%Y%m%d_%H%M%S_%f"),
+                         note="修改会话结束规则前的 task.yaml")
+            d["conversation_policy"] = policy
     d["prompt"] = req.prompt
     if req.description is not None:
         d["description"] = req.description

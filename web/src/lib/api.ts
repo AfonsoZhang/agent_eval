@@ -32,6 +32,8 @@ async function withFallback<T>(real: () => Promise<T>, mock: () => T): Promise<T
 
 export interface Milestones { m1: boolean; m2: boolean; m3: boolean; m4: boolean }
 
+export interface ConversationPolicy { enabled: boolean; min_redirects: number }
+
 export interface TaskListItem {
   task_id: string
   description: string
@@ -174,16 +176,16 @@ export const TasksAPI = {
     () => ({ deleted: id }),
   ),
   getPrompt: (id: string) => withFallback(
-    () => api.get<{ prompt: string; variables: any; description: string }>(`/tasks/${id}/prompt`).then(r => r.data),
+    () => api.get<{ prompt: string; variables: any; description: string;
+      conversation_policy: ConversationPolicy; conversation_policy_prompt: string }>(`/tasks/${id}/prompt`).then(r => r.data),
     () => {
       const t = MOCK_TASK_DETAILS[id] || MOCK_TASK_DETAILS[MOCK_TASKS[0].task_id]
-      return { prompt: t.prompt, variables: t.variables, description: t.description }
+      return { prompt: t.prompt, variables: t.variables, description: t.description,
+        conversation_policy: { enabled: false, min_redirects: 2 }, conversation_policy_prompt: '' }
     },
   ),
-  updatePrompt: (id: string, prompt: string, description?: string) => withFallback(
-    () => api.put(`/tasks/${id}/prompt`, { prompt, description }).then(r => r.data),
-    () => ({ ok: true }),
-  ),
+  updatePrompt: (id: string, prompt: string, description?: string, conversation_policy?: ConversationPolicy) =>
+    api.put(`/tasks/${id}/prompt`, { prompt, description, conversation_policy }).then(r => r.data),
   rubrics: (id: string) => withFallback(
     () => api.get<{ rubrics: any[]; is_draft: boolean }>(`/tasks/${id}/rubrics`).then(r => r.data),
     () => ({ rubrics: MOCK_RUBRICS, is_draft: false }),

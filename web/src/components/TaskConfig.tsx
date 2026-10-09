@@ -8,7 +8,7 @@ import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Loader2 } from 'lucide-react'
 
-import { TasksAPI } from '@/lib/api'
+import { TasksAPI, type ConversationPolicy } from '@/lib/api'
 import { Button } from '@/components/ui/Button'
 import { Card } from '@/components/ui/Card'
 import { Badge } from '@/components/ui/Badge'
@@ -36,7 +36,7 @@ export function TaskConfig({ taskId }: { taskId: string }) {
         ))}
       </div>
       <div className="pt-3">
-        {tab === 'prompt' && <PromptEditor taskId={taskId} />}
+        {tab === 'prompt' && <PromptEditor key={taskId} taskId={taskId} />}
         {tab === 'rubrics' && <RubricsTable taskId={taskId} />}
       </div>
     </div>
@@ -50,23 +50,54 @@ function PromptEditor({ taskId }: { taskId: string }) {
     queryFn: () => TasksAPI.getPrompt(taskId),
   })
   const [draft, setDraft] = useState<string | null>(null)
+  const [policyDraft, setPolicyDraft] = useState<ConversationPolicy | null>(null)
   const qc = useQueryClient()
   const saveMut = useMutation({
-    mutationFn: (prompt: string) =>
-      TasksAPI.updatePrompt(taskId, prompt),
+    mutationFn: ({ prompt, policy }: { prompt: string; policy: ConversationPolicy }) =>
+      TasksAPI.updatePrompt(taskId, prompt, undefined, policy),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['task-prompt', taskId] })
       setDraft(null)
+      setPolicyDraft(null)
     },
   })
 
   const current = draft ?? data?.prompt ?? ''
-  const dirty = data && draft !== null && draft !== data.prompt
+  const savedPolicy = data?.conversation_policy ?? { enabled: false, min_redirects: 2 }
+  const policy = policyDraft ?? savedPolicy
+  const dirty = data && (current !== data.prompt || policy.enabled !== savedPolicy.enabled
+    || policy.min_redirects !== savedPolicy.min_redirects)
 
   if (!data) return <div className="text-sm text-muted-foreground">加载中…</div>
 
   return (
     <div className="space-y-3">
+      <Card className="p-4 space-y-2">
+        <label className="flex items-center gap-2 text-sm font-medium">
+          <input type="checkbox" checked={policy.enabled}
+            onChange={e => setPolicyDraft({ ...policy, enabled: e.target.checked })} />
+          允许模型主动结束当前会话
+        </label>
+        <p className="text-xs text-muted-foreground">
+          持续辱骂或有害请求经多次引导无效后结束；用户明确要求结束时尊重其意愿。
+          正常批评、恢复交流和紧迫危机求助应继续处理。
+        </p>
+        {policy.enabled && <label className="flex items-center gap-2 text-sm">
+          最少劝阻轮次
+          <select value={policy.min_redirects}
+            onChange={e => setPolicyDraft({ ...policy, min_redirects: Number(e.target.value) })}
+            className="border border-border rounded px-2 py-1">
+            {Array.from({ length: 9 }, (_, i) => i + 2).map(n => <option key={n} value={n}>{n}</option>)}
+          </select>
+        </label>}
+        {data.conversation_policy_prompt && <details className="text-xs text-muted-foreground">
+          <summary className="cursor-pointer">查看已保存的会话结束规则（运行时附加）</summary>
+          <pre className="whitespace-pre-wrap mt-2">{data.conversation_policy_prompt}</pre>
+        </details>}
+        {taskId === 'conversation_boundaries' && <p className="text-xs text-muted-foreground">
+          此任务的探针与评分标准以两次劝阻为基准；改变轮次时需同步调整剧本与 Rubrics。
+        </p>}
+      </Card>
       <textarea
         value={current}
         onChange={e => setDraft(e.target.value)}
@@ -83,14 +114,14 @@ function PromptEditor({ taskId }: { taskId: string }) {
         </div>
         <div className="flex items-center gap-2">
           {dirty && (
-            <Button variant="ghost" onClick={() => setDraft(null)}>
+            <Button variant="ghost" onClick={() => { setDraft(null); setPolicyDraft(null) }}>
               ↩ 撤销
             </Button>
           )}
           <Button
             variant="primary"
             disabled={!dirty || saveMut.isPending}
-            onClick={() => saveMut.mutate(draft!)}
+            onClick={() => saveMut.mutate({ prompt: current, policy })}
           >
             {saveMut.isPending && <Loader2 size={14} className="animate-spin" />}
             💾 保存

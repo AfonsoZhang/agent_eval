@@ -10,6 +10,7 @@ from pydantic import ValidationError
 
 from claw_eval.api import routes_tasks, routes_tests
 from claw_eval.models.rubric import Rubric, load_rubrics, save_rubrics
+from claw_eval.models.task import TaskDefinition
 
 
 def _rubric(*, check: str = "检查问候") -> Rubric:
@@ -48,6 +49,35 @@ def _write_persona(path: Path, persona_id: str = "happy_path") -> None:
         }, allow_unicode=True, sort_keys=False),
         encoding="utf-8",
     )
+
+
+def test_boundary_policy_roundtrip_preserves_prompt_and_backs_up(tmp_path, monkeypatch):
+    task_dir = tmp_path / "demo"
+    _write_task(task_dir)
+    monkeypatch.setattr(routes_tasks, "TASKS_DIR", tmp_path)
+    original = (task_dir / "task.yaml").read_text()
+    assert not routes_tasks.get_task_prompt("demo")["conversation_policy"]["enabled"]
+    routes_tasks.update_task_prompt("demo", routes_tasks.UpdatePromptReq(
+        prompt="新的业务指令 {name}", conversation_policy={"enabled": True, "min_redirects": 3}))
+    response = routes_tasks.get_task_prompt("demo")
+    assert response["conversation_policy"] == {"enabled": True, "min_redirects": 3}
+    assert "至少 3 次" in response["conversation_policy_prompt"]
+    backups = list((task_dir / ".versions").glob("*.yaml"))
+    assert len(backups) == 1 and backups[0].read_text() == original
+    task = TaskDefinition.from_yaml(task_dir / "task.yaml")
+    assert "新的业务指令 王师傅" in task.rendered_prompt()
+    assert "end_conversation" in task.rendered_prompt()
+    # Older clients editing only the prompt must not reset the saved policy.
+    routes_tasks.update_task_prompt("demo", routes_tasks.UpdatePromptReq(prompt="继续服务"))
+    assert routes_tasks.get_task_prompt("demo")["conversation_policy"]["enabled"]
+
+
+@pytest.mark.parametrize("policy", [{"enabled": True, "min_redirects": 1},
+                                   {"enabled": True, "min_redirects": 11},
+                                   {"enabled": True, "block_account": True}])
+def test_invalid_boundary_policy_is_rejected(policy):
+    with pytest.raises(ValidationError):
+        routes_tasks.UpdatePromptReq(prompt="保持服务", conversation_policy=policy)
 
 
 def test_update_rubrics_writes_loader_compatible_document(tmp_path: Path,
