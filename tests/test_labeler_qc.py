@@ -85,6 +85,32 @@ def test_i1_variant_never_renumbers_and_original_untouched(tmp_path):
     assert 2 not in turns and 3 not in turns
 
 
+def test_i1_preserves_ending_action_usage_and_other_events(tmp_path):
+    source = tmp_path / "src.jsonl"
+    _write_trace(source, _BUSY_TURNS)
+    events = [json.loads(line) for line in source.read_text().splitlines()]
+    ending = events[-2]
+    ending["end_conversation"] = {"reason": "user_request", "message": "再见"}
+    ending["llm_call"] = {"usage": {"total_tokens": 17}, "model": "fake"}
+    events.insert(-1, {"event": "diagnostic", "details": "preserve me"})
+    events[-1].update(end_reason="sut_end_conversation",
+                      end_conversation=ending["end_conversation"],
+                      unfired_probes=["probe_after_end"])
+    source.write_text("\n".join(json.dumps(e, ensure_ascii=False) for e in events) + "\n")
+    original = source.read_bytes()
+
+    variant = make_i1_variant(source, tmp_path / "variants",
+                              "busy_retain.opportunity", "trigger_busy_retain")
+    result = [json.loads(line) for line in variant.read_text().splitlines()]
+    expected = [e for e in events[1:]
+                if not (e.get("event") == "turn" and e["turn"] in {2, 3})]
+    assert result[1:] == expected
+    assert source.read_bytes() == original
+    _, messages, end = load_trace(variant)
+    assert messages[-1].end_conversation.reason == "user_request"
+    assert end["unfired_probes"] == ["probe_after_end"]
+
+
 def test_i1_not_applicable_when_probe_absent(tmp_path):
     trace_path = tmp_path / "src1.jsonl"
     _write_trace(trace_path, _BUSY_TURNS)

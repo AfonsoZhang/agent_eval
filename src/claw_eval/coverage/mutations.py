@@ -74,7 +74,7 @@ def make_i1_variant(trace_path: str | Path, out_dir: str | Path,
     不产出变体文件)。
     """
     trace_path = Path(trace_path)
-    start, messages, end = load_trace(trace_path)
+    start, messages, _ = load_trace(trace_path)
     source_trace_id = start.get("trace_id") or trace_path.stem
 
     probe_idx = next(
@@ -97,8 +97,6 @@ def make_i1_variant(trace_path: str | Path, out_dir: str | Path,
         removed_turns.append(messages[next_idx].turn)
     removed_set = set(removed_turns)
 
-    remaining = [m for m in messages if m.turn not in removed_set]
-
     new_trace_id = f"{source_trace_id}-I1-{target_def_id}"
     new_start = dict(start)
     new_start["trace_id"] = new_trace_id
@@ -114,16 +112,16 @@ def make_i1_variant(trace_path: str | Path, out_dir: str | Path,
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     variant_path = out_dir / f"{new_trace_id}.jsonl"
+    # 直接保留原始事件,避免重建 TraceMessage 时丢失结束工具动作、用量或扩展字段。
+    events = [json.loads(line) for line in trace_path.read_text(encoding="utf-8")
+              .splitlines() if line.strip()]
     with open(variant_path, "w", encoding="utf-8") as f:
-        f.write(json.dumps(new_start, ensure_ascii=False) + "\n")
-        for m in remaining:
-            turn_event = {
-                "event": "turn", "turn": m.turn, "role": m.role, "text": m.text,
-                "state": m.state, "is_probe": m.is_probe, "probe_id": m.probe_id,
-            }
-            f.write(json.dumps(turn_event, ensure_ascii=False) + "\n")
-        if end:
-            f.write(json.dumps(end, ensure_ascii=False) + "\n")
+        for event in events:
+            if event.get("event") == "dialogue_start":
+                event = new_start
+            elif event.get("event") == "turn" and event["turn"] in removed_set:
+                continue
+            f.write(json.dumps(event, ensure_ascii=False) + "\n")
 
     _append_log(out_dir, {
         "type": "I1", "applicable": True, "reason": None,
