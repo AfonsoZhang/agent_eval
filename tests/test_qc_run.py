@@ -4,6 +4,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from claw_eval.coverage import node_labeler as nl
 from claw_eval.coverage.label_run import labels_path
 from claw_eval.coverage.node_labeler import (
@@ -118,3 +120,47 @@ def test_declaration_contrast_rates():
     assert abs(out["wrong_hint_delta_vs_i0a"] - (1 / 3 - 0.1)) < 1e-9
     empty = summarize_declaration_contrast([], None)
     assert empty["wrong_hint_flip_rate"] is None
+
+
+def test_qc_build_rejects_empty_run(tmp_path):
+    defs = load_node_definitions(TASK / "node_defs.yaml")
+    with pytest.raises(ValueError, match="没有任务"):
+        build_qc(tmp_path, TASK, defs)
+    assert not (tmp_path / "qc").exists()
+
+
+@pytest.mark.parametrize("operation", ["label", "summary"])
+def test_qc_rejects_stale_queue_before_calls(tmp_path, monkeypatch, operation):
+    defs = load_node_definitions(TASK / "node_defs.yaml")
+    _write(tmp_path, "happy_path_full", [
+        {"turn": 1, "role": "assistant", "text": "您好"},
+    ])
+    build_qc(tmp_path, TASK, defs)
+    defs.nodes[0].predicate += "修订后的定义"
+    fake = Fake()
+    monkeypatch.setattr(nl.llm_client, "chat_with_usage", fake)
+    with pytest.raises(ValueError, match="版本不匹配"):
+        if operation == "label":
+            label_qc(tmp_path, TASK, defs, NodeLabeler("m"), NodeLabeler("m"))
+        else:
+            summarize_qc(tmp_path, TASK, defs, {})
+    assert not fake.hints
+
+
+@pytest.mark.parametrize("slot", ["original", "i0a", "hint_true", "hint_wrong"])
+def test_qc_summary_rejects_stale_labels(tmp_path, slot):
+    defs = load_node_definitions(TASK / "node_defs.yaml")
+    trace = _write(tmp_path, "happy_path_full", [
+        {"turn": 1, "role": "assistant", "text": "您好"},
+    ])
+    build_qc(tmp_path, TASK, defs)
+    labels = NodeLabelSet(trace_id="happy_path_full", task_id=defs.task_id,
+                          defs_sha256=defs.sha256())
+    paths = {"original": labels_path(trace)}
+    paths.update({s: labels_path(tmp_path / "qc" / trace.name, s)
+                  for s in ["i0a", "hint_true", "hint_wrong"]})
+    for name, path in paths.items():
+        value = labels.model_copy(update={"defs_sha256": "old"}) if name == slot else labels
+        save_node_labels(value, path)
+    with pytest.raises(ValueError, match="版本不匹配"):
+        summarize_qc(tmp_path, TASK, defs, {})

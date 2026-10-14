@@ -1102,7 +1102,10 @@ def _verify_entries(run_dir: Path, task_dir: Path, defs):
     declared = declared_nodes_by_persona(task_dir)
     probe_texts = load_probe_texts(task_dir)
     entries, probe, missing = [], {}, []
-    for trace in dialogue_traces(run_dir, defs.task_id):
+    traces = dialogue_traces(run_dir, defs.task_id)
+    if not traces:
+        raise FileNotFoundError(f"{run_dir}: 没有任务 {defs.task_id} 的对话 trace")
+    for trace in traces:
         start, messages, _ = load_trace(trace)
         trace_id = str(start.get("trace_id", trace.stem))
         persona_id = start.get("persona_id", "")
@@ -1167,6 +1170,7 @@ def verify_nodes_cmd(
     from .coverage.node_labeler import load_node_definitions
     from .coverage.verification import (
         HumanVerdict, check_evidence, load_queue, pending_items, render_item,
+        validate_queue_version,
     )
     from .runner.trace_io import load_trace
 
@@ -1178,8 +1182,10 @@ def verify_nodes_cmd(
         typer.echo(f"[error] 缺 node_defs.yaml 或 {queue_path}(先跑 verify-queue / qc-build)")
         raise typer.Exit(1)
     queue = load_queue(queue_path)
-    if queue.defs_sha256 != defs.sha256():
-        typer.echo("[error] node_defs 已改,队列作废;按§3.2 E 重新冻结后再建队列")
+    try:
+        validate_queue_version(queue, defs)
+    except ValueError as exc:
+        typer.echo(f"[error] {exc}")
         raise typer.Exit(1)
     store = _verdict_store(task_dir)
     todo = pending_items(queue, store.load(defs.sha256()))
@@ -1248,7 +1254,7 @@ def qc_build_cmd(run: str = typer.Option(..., help="run_id 或目录"),
     run_dir, task_dir, defs = _qc_args(run, task)
     try:
         queue = build_qc(run_dir, task_dir, defs, limit=limit, force=force)
-    except FileExistsError as exc:
+    except (FileExistsError, ValueError) as exc:
         typer.echo(f"[error] {exc}")
         raise typer.Exit(1)
     typer.echo(json.dumps(queue.counts, ensure_ascii=False))
@@ -1264,8 +1270,12 @@ def qc_label_cmd(run: str = typer.Option(..., help="run_id 或目录"),
     from .coverage.qc_run import label_qc
     run_dir, task_dir, defs = _qc_args(run, task)
     cfg = _load_models_cfg(config)
-    stats = label_qc(run_dir, task_dir, defs, _labeler_for(cfg, cache=True),
-                     _labeler_for(cfg, cache=False), limit=limit)
+    try:
+        stats = label_qc(run_dir, task_dir, defs, _labeler_for(cfg, cache=True),
+                         _labeler_for(cfg, cache=False), limit=limit)
+    except (FileNotFoundError, ValueError) as exc:
+        typer.echo(f"[error] {exc}")
+        raise typer.Exit(1)
     typer.echo(json.dumps(stats, ensure_ascii=False))
 
 
@@ -1277,8 +1287,12 @@ def qc_summary_cmd(run: str = typer.Option(..., help="run_id 或目录"),
     """§3.3 D 汇总:I1 成对正确率、I0a 目标改变率(门槛)与声明对照(描述)。"""
     from .coverage.qc_run import summarize_qc
     run_dir, task_dir, defs = _qc_args(run, task)
-    summary = summarize_qc(run_dir, task_dir, defs,
-                           _verdict_store(task_dir).load(defs.sha256()), limit=limit)
+    try:
+        summary = summarize_qc(run_dir, task_dir, defs,
+                               _verdict_store(task_dir).load(defs.sha256()), limit=limit)
+    except (FileNotFoundError, ValueError) as exc:
+        typer.echo(f"[error] {exc}")
+        raise typer.Exit(1)
     i1, i0a = summary["i1"], summary["i0a"] or {}
     typer.echo(f"I1: 有效 {i1['n_valid']} 正确率 {i1['rate']} → {i1['gate']}"
                f"(待核/未标 {summary['i1_pending_items']})")
@@ -1329,11 +1343,15 @@ def e4_pilot_cmd(
         if not queue_path.exists():
             typer.echo(f"[error] 缺 {queue_path}(先跑 verify-queue)")
             raise typer.Exit(1)
-        queue = load_queue(queue_path)
-        _, probe = _verify_entries(_resolve(full), task_dir, defs)
-        summary["verified"] = summarize_verified(
-            full_cases, defs, queue, _verdict_store(task_dir).load(defs.sha256()),
-            probe)
+        try:
+            queue = load_queue(queue_path)
+            _, probe = _verify_entries(_resolve(full), task_dir, defs)
+            summary["verified"] = summarize_verified(
+                full_cases, defs, queue, _verdict_store(task_dir).load(defs.sha256()),
+                probe)
+        except (FileNotFoundError, ValueError) as exc:
+            typer.echo(f"[error] {exc}")
+            raise typer.Exit(1)
         ver = summary["verified"]
         typer.echo(f"核对后判定: {ver['decision']}(待核 {ver['pending_items']} 条)")
         for flag in ver["flags"]:

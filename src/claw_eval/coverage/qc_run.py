@@ -21,8 +21,11 @@ from .label_run import declared_nodes_by_persona, dialogue_traces, labels_path
 from .mutations import make_i1_variant, pick_targets, residual_screen
 from .node_labeler import (
     NodeDefinitions, NodeLabeler, load_node_labels, save_node_labels,
+    validate_label_version,
 )
-from .verification import VerifyItem, VerifyQueue, primary_defs
+from .verification import (
+    VerifyItem, VerifyQueue, load_queue, primary_defs, validate_queue_version,
+)
 
 QC_LIMIT = 20
 
@@ -55,10 +58,13 @@ def build_qc(run_dir: str | Path, task_dir: str | Path, defs: NodeDefinitions,
     queue_path = qc_dir / "qc_queue.json"
     if queue_path.exists() and not force:
         raise FileExistsError(f"{queue_path} 已存在;质控样本不应在看过结果后重建")
+    traces = dialogue_traces(run_dir, defs.task_id)
+    if not traces:
+        raise ValueError(f"{run_dir}: 没有任务 {defs.task_id} 的对话 trace")
     probe_map = _probe_map(defs)
     items, n_candidates, n_applicable = [], 0, 0
     variants_dir = qc_dir / "I1"
-    for trace in dialogue_traces(run_dir, defs.task_id):
+    for trace in traces:
         if n_applicable >= limit:
             break
         targets = pick_targets(defs, trace, probe_map)
@@ -102,6 +108,8 @@ def label_qc(run_dir: str | Path, task_dir: str | Path, defs: NodeDefinitions,
     """标 I1 变体(可走缓存)、I0a 重跑与声明对照(必须绕缓存)。已有同版本产物跳过。"""
     run_dir = Path(run_dir)
     qc_dir = _qc_dir(run_dir)
+    queue = load_queue(qc_dir / "qc_queue.json")
+    validate_queue_version(queue, defs)
     declared_by = declared_nodes_by_persona(task_dir)
     stats = {"i1": 0, "i0a": 0, "hint_true": 0, "hint_wrong": 0, "skipped": 0}
 
@@ -109,7 +117,8 @@ def label_qc(run_dir: str | Path, task_dir: str | Path, defs: NodeDefinitions,
         return (path.exists()
                 and load_node_labels(path).defs_sha256 == defs.sha256())
 
-    for variant in (dialogue_traces(qc_dir / "I1") if (qc_dir / "I1").exists() else []):
+    for item in queue.items:
+        variant = Path(item.trace_path)
         out = labels_path(variant)
         if fresh(out):
             stats["skipped"] += 1
@@ -141,11 +150,16 @@ def summarize_qc(run_dir: str | Path, task_dir: str | Path, defs: NodeDefinition
                  verdicts: dict, limit: int = QC_LIMIT) -> dict:
     run_dir = Path(run_dir)
     qc_dir = _qc_dir(run_dir)
-    queue = VerifyQueue.model_validate_json(
-        (qc_dir / "qc_queue.json").read_text(encoding="utf-8"))
+    queue = load_queue(qc_dir / "qc_queue.json")
+    validate_queue_version(queue, defs)
     declared_by = declared_nodes_by_persona(task_dir)
     sources = {str(load_trace(t)[0].get("trace_id", t.stem)): t
                for t in dialogue_traces(run_dir, defs.task_id)}
+
+    def checked_labels(path: Path):
+        labels = load_node_labels(path)
+        validate_label_version(labels, defs)
+        return labels
 
     pairs, pending = [], 0
     for item in queue.items:
@@ -161,8 +175,8 @@ def summarize_qc(run_dir: str | Path, task_dir: str | Path, defs: NodeDefinition
             continue
         # 有效 = 人工确认目标节点在变体里已不发生
         valid = verdict.verdict == "not_occurred"
-        pairs.append((load_node_labels(labels_path(source)),
-                      load_node_labels(variant_labels), item.def_id, valid))
+        pairs.append((checked_labels(labels_path(source)),
+                      checked_labels(variant_labels), item.def_id, valid))
     not_applicable = queue.counts.get("i1_candidates", 0) - queue.counts.get(
         "i1_applicable", 0)
     i1 = summarize_i1(pairs)
@@ -176,12 +190,12 @@ def summarize_qc(run_dir: str | Path, task_dir: str | Path, defs: NodeDefinition
         if plan is None or not labels_path(trace).exists():
             continue
         target = target or plan[2]
-        original = load_node_labels(labels_path(trace))
+        original = checked_labels(labels_path(trace))
         if labels_path(base, "i0a").exists():
-            i0a_pairs.append((original, load_node_labels(labels_path(base, "i0a"))))
+            i0a_pairs.append((original, checked_labels(labels_path(base, "i0a"))))
         if labels_path(base, "hint_true").exists() and labels_path(base, "hint_wrong").exists():
-            triples.append((original, load_node_labels(labels_path(base, "hint_true")),
-                            load_node_labels(labels_path(base, "hint_wrong")),
+            triples.append((original, checked_labels(labels_path(base, "hint_true")),
+                            checked_labels(labels_path(base, "hint_wrong")),
                             plan[2], plan[3]))
     i0a = summarize_i0a(i0a_pairs, target) if target else None
     contrast = summarize_declaration_contrast(

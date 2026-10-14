@@ -21,7 +21,9 @@ import yaml
 from pydantic import BaseModel, Field
 
 from ..models.trace import TraceMessage
-from .node_labeler import NodeDefinition, NodeDefinitions, NodeLabelSet, ROLE_NAMES
+from .node_labeler import (
+    NodeDefinition, NodeDefinitions, NodeLabelSet, ROLE_NAMES, validate_label_version,
+)
 
 Verdict = Literal["occurred", "not_occurred", "undeterminable"]
 ItemReason = Literal["miss", "disagree", "agree_sample", "mutation_residual"]
@@ -101,6 +103,12 @@ class VerifyQueue(BaseModel):
     items: list[VerifyItem] = Field(default_factory=list)
 
 
+def validate_queue_version(queue: VerifyQueue, defs: NodeDefinitions) -> None:
+    if queue.task_id != defs.task_id or queue.defs_sha256 != defs.sha256():
+        raise ValueError("核对队列的任务或 node_defs 版本不匹配;"
+                         "重新冻结定义后运行 verify-queue / qc-build")
+
+
 @dataclass
 class QueueEntry:
     trace_id: str
@@ -131,6 +139,9 @@ def classify(entries: Iterable[QueueEntry], defs: NodeDefinitions) -> list[dict]
     by_flow = primary_defs(defs)
     rows = []
     for e in entries:
+        validate_label_version(e.primary, defs)
+        if e.secondary is not None:
+            validate_label_version(e.secondary, defs)
         primary = e.primary.by_id()
         secondary = e.secondary.by_id() if e.secondary else {}
         for flow_node in sorted(set(e.declared)):

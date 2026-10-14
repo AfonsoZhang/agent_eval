@@ -110,6 +110,15 @@ def test_classify_requires_secondary_for_reached():
         classify([_entry("x", "s", {"opening.action": "true"})], _defs())
 
 
+@pytest.mark.parametrize("slot", ["primary", "secondary"])
+@pytest.mark.parametrize("field,value", [("defs_sha256", "old"), ("task_id", "other")])
+def test_queue_rejects_incompatible_label_versions(slot, field, value):
+    entry = _entry("x", "s", {}, secondary={})
+    setattr(entry, slot, getattr(entry, slot).model_copy(update={field: value}))
+    with pytest.raises(ValueError, match="版本不匹配"):
+        build_queue([entry], _defs(), task_id="t", dataset="d")
+
+
 def test_queue_caps_weights_and_determinism():
     entries = [_entry(f"t{i:03d}", f"s{i % 7}", {"opening.action": "true"},
                       secondary={"opening.action": "true"}) for i in range(200)]
@@ -208,6 +217,14 @@ def test_summarize_verified_incomplete_when_pending():
     out = summarize_verified(cases, defs, queue, verdicts, probe)
     assert out["decision"] == "incomplete"
     assert out["pending_items"] == 1
+
+
+@pytest.mark.parametrize("field,value", [("defs_sha256", "old"), ("task_id", "other")])
+def test_verified_summary_rejects_incompatible_queue(field, value):
+    cases, defs, queue, verdicts, probe = _scenario()
+    queue = queue.model_copy(update={field: value})
+    with pytest.raises(ValueError, match="版本不匹配"):
+        summarize_verified(cases, defs, queue, verdicts, probe)
 
 
 def test_summarize_verified_confirmed_gap_advances():
@@ -324,3 +341,42 @@ def test_cli_secondary_rejects_same_model(tmp_path):
                                    "secondary", "--config", str(cfg)])
     assert res.exit_code == 1
     assert "不同模型" in res.output
+
+
+@pytest.mark.parametrize("exists", [False, True])
+def test_cli_queue_rejects_missing_or_empty_run(tmp_path, monkeypatch, exists):
+    from typer.testing import CliRunner
+    from claw_eval import cli
+
+    monkeypatch.setattr(cli, "_ROOT", tmp_path)
+    run = tmp_path / "no_dialogues"
+    if exists:
+        run.mkdir()
+    result = CliRunner().invoke(cli.app, [
+        "verify-queue", "--run", str(run), "--task", str(REPO / "tasks/live_upgrade"),
+    ])
+    assert result.exit_code == 1
+    assert "没有任务 live_upgrade 的对话 trace" in result.output
+    assert not (run / "verify_queue.json").exists()
+
+
+def test_cli_verified_rejects_stale_queue_without_writing_report(tmp_path, monkeypatch):
+    from typer.testing import CliRunner
+    from claw_eval import cli
+
+    monkeypatch.setattr(cli, "_ROOT", tmp_path)
+    run = _cli_run(tmp_path)
+    runner = CliRunner()
+    task = str(REPO / "tasks/live_upgrade")
+    result = runner.invoke(cli.app, ["verify-queue", "--run", str(run), "--task", task])
+    assert result.exit_code == 0, result.output
+    queue_path = run / "verify_queue.json"
+    queue = load_queue(queue_path).model_copy(update={"defs_sha256": "old"})
+    save_queue(queue, queue_path, force=True)
+    out = tmp_path / "summary.json"
+    result = runner.invoke(cli.app, [
+        "e4-pilot", "--full", str(run), "--task", task, "--verified", "--out", str(out),
+    ])
+    assert result.exit_code == 1
+    assert "版本不匹配" in result.output
+    assert not out.exists()

@@ -24,6 +24,7 @@ from typing import Any
 from ..coverage.extractor import measured_flow_nodes
 from ..coverage.node_labeler import (
     NodeDefinitions, NodeLabelSet, load_node_labels, reached_flow_nodes,
+    validate_label_version,
 )
 from .statistics import cluster_paired_bootstrap, wilson_interval
 
@@ -280,8 +281,11 @@ def summarize_verified(cases: list[PilotCase], defs: NodeDefinitions, queue,
     ``queue`` 为 VerifyQueue;``verdicts`` 为 (trace_id, def_id) → HumanVerdict
     (已按 defs 哈希过滤);``probe`` 为 trace_id → 探针真值(def_id → 轮)。
     """
-    from ..coverage.verification import primary_defs
+    from ..coverage.verification import primary_defs, validate_queue_version
 
+    validate_queue_version(queue, defs)
+    for case in cases:
+        validate_label_version(case.labels, defs)
     by_flow = primary_defs(defs)
     selected = {i.item_id: i for i in queue.items}
     classes = {row["item_id"]: row["class"] for row in queue.population}

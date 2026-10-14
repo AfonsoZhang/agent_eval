@@ -98,6 +98,13 @@ class NodeLabelSet(BaseModel):
         return {label.id: label for label in self.labels}
 
 
+def validate_label_version(labels: NodeLabelSet, defs: NodeDefinitions) -> None:
+    """核对与 QC 只能消费当前任务、当前定义版本的标注。"""
+    if labels.task_id != defs.task_id or labels.defs_sha256 != defs.sha256():
+        raise ValueError(f"{labels.trace_id or '节点标注'}: 标注任务或 node_defs 版本"
+                         "不匹配;先按当前定义重新运行 label-nodes / qc-label")
+
+
 def load_node_definitions(path: str | Path) -> NodeDefinitions | None:
     path = Path(path)
     if not path.exists():
