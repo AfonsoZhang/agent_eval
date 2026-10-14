@@ -1045,10 +1045,14 @@ def label_nodes_cmd(
         config: str = typer.Option(None, help="models 配置 yaml"),
         force: bool = typer.Option(False, help="已有同版本标注也重标"),
         no_cache: bool = typer.Option(False, "--no-cache",
-                                      help="绕过标注缓存(读写都不走)")):
+                                      help="绕过标注缓存(读写都不走)"),
+        slot: str = typer.Option(
+            "primary", help="primary = 主标注器;secondary = §3.3 C 分流用第二模型")):
     """#5 事后节点标注:逐通判机会/动作是否发生,写 .nodes.json 并重算覆盖。
 
-    模型走 models.yaml 的 node_labeler 步骤,没配则沿用 judge(评委家族)。
+    主标注器走 models.yaml 的 node_labeler 步骤,没配则沿用 judge(评委家族)。
+    --slot secondary 走 node_labeler_secondary 步骤(必须单独配 model,且与主标注器
+    不同模型、不同 family),写 .nodes.secondary.json,不重算覆盖。
     """
     from .coverage.label_run import label_run
     from .coverage.node_labeler import NodeLabeler, load_node_definitions
@@ -1064,14 +1068,226 @@ def label_nodes_cmd(
         typer.echo("[warn] node_defs 仍是 draft,标注结果只能作开发用")
     cfg = _load_models_cfg(config)
     step = _step_cfg(cfg, "node_labeler", fallback="judge")
+    if slot == "secondary":
+        if not (cfg.get("node_labeler_secondary") or {}).get("model"):
+            typer.echo("[error] models.yaml 缺 node_labeler_secondary.model")
+            raise typer.Exit(1)
+        primary = step
+        step = _step_cfg(cfg, "node_labeler_secondary", fallback="judge")
+        same_family = (primary.get("family") and step.get("family")
+                       and primary["family"] == step["family"])
+        if step["model"] == primary["model"] or same_family:
+            typer.echo("[error] 第二模型须与主标注器不同模型、不同 family(§3.3 C)")
+            raise typer.Exit(1)
+    elif slot != "primary":
+        typer.echo(f"[error] 未知 slot: {slot}")
+        raise typer.Exit(1)
     cache_dir = None if no_cache else default_judge_cache_dir(_ROOT).parent / "node_labels"
     labeler = NodeLabeler(step["model"], temperature=step.get("temperature", 0.0),
                           reasoning_effort=step.get("reasoning_effort"),
                           api_base=step["api_base"], api_key=step["api_key"],
                           cache_dir=cache_dir)
     stats = label_run(run_dir, task_dir, defs, labeler, repo_root=_ROOT,
-                      force=force, log=typer.echo)
+                      force=force, slot=slot, log=typer.echo)
     typer.echo(json.dumps(stats, ensure_ascii=False))
+
+
+def _verify_entries(run_dir: Path, task_dir: Path, defs):
+    """读一个 run 的主/第二标注与探针真值 → QueueEntry 列表 + 探针真值表。"""
+    from .coverage.label_run import declared_nodes_by_persona, dialogue_traces, labels_path
+    from .coverage.node_labeler import load_node_labels
+    from .coverage.verification import QueueEntry, load_probe_texts, probe_truth
+    from .runner.trace_io import load_trace
+
+    declared = declared_nodes_by_persona(task_dir)
+    probe_texts = load_probe_texts(task_dir)
+    entries, probe, missing = [], {}, []
+    for trace in dialogue_traces(run_dir, defs.task_id):
+        start, messages, _ = load_trace(trace)
+        trace_id = str(start.get("trace_id", trace.stem))
+        persona_id = start.get("persona_id", "")
+        primary_path = labels_path(trace)
+        if not primary_path.exists():
+            missing.append(trace.name)
+            continue
+        secondary_path = labels_path(trace, "secondary")
+        probe[trace_id] = probe_truth(defs, messages, probe_texts)
+        entries.append(QueueEntry(
+            trace_id=trace_id, trace_path=str(trace), script_id=persona_id,
+            declared=declared.get(persona_id, []),
+            primary=load_node_labels(primary_path),
+            secondary=(load_node_labels(secondary_path)
+                       if secondary_path.exists() else None),
+            probe=probe[trace_id]))
+    if missing:
+        raise FileNotFoundError(f"{len(missing)} 通缺主标注,先跑 label-nodes: "
+                                + ", ".join(missing[:5]))
+    return entries, probe
+
+
+def _verdict_store(task_dir: Path):
+    from .coverage.verification import VerdictStore
+    return VerdictStore(_ROOT / "annotations" / "node_verify" / f"{task_dir.name}.jsonl")
+
+
+@app.command("verify-queue")
+def verify_queue_cmd(
+        run: str = typer.Option(..., help="run_id 或 traces/ 下的目录路径"),
+        task: str = typer.Option(..., help="任务 id 或目录"),
+        force: bool = typer.Option(False, help="覆盖已有队列(破坏预登记,慎用)")):
+    """§3.3 B/C:生成人工核对队列(固定 seed,落盘 traces/<run>/verify_queue.json)。"""
+    from .coverage.node_labeler import load_node_definitions
+    from .coverage.verification import build_queue, save_queue
+
+    run_dir = Path(run) if Path(run).is_dir() else _ROOT / "traces" / run
+    task_dir = _task_dir(task)
+    defs = load_node_definitions(task_dir / "node_defs.yaml")
+    if defs is None:
+        typer.echo(f"[error] 缺 {task_dir / 'node_defs.yaml'}")
+        raise typer.Exit(1)
+    try:
+        entries, _ = _verify_entries(run_dir, task_dir, defs)
+        queue = build_queue(entries, defs, task_id=defs.task_id, dataset=run_dir.name)
+        path = save_queue(queue, run_dir / "verify_queue.json", force=force)
+    except (FileNotFoundError, FileExistsError, ValueError) as exc:
+        typer.echo(f"[error] {exc}")
+        raise typer.Exit(1)
+    typer.echo(json.dumps(queue.counts, ensure_ascii=False))
+    typer.echo(f"待核 {len(queue.items)} 条,已写 {path}")
+
+
+@app.command("verify-nodes")
+def verify_nodes_cmd(
+        run: str = typer.Option(..., help="run_id 或 traces/ 下的目录路径"),
+        task: str = typer.Option(..., help="任务 id 或目录"),
+        queue: str = typer.Option(
+            "verify_queue.json",
+            help="run 目录下的队列文件;故障注入变体核验用 qc/qc_queue.json")):
+    """§3.3 盲核:逐条显示对话与节点定义,人工判发生/没发生/无法判断。随时 q 退出。"""
+    from .coverage.node_labeler import load_node_definitions
+    from .coverage.verification import (
+        HumanVerdict, check_evidence, load_queue, pending_items, render_item,
+    )
+    from .runner.trace_io import load_trace
+
+    run_dir = Path(run) if Path(run).is_dir() else _ROOT / "traces" / run
+    task_dir = _task_dir(task)
+    defs = load_node_definitions(task_dir / "node_defs.yaml")
+    queue_path = run_dir / queue
+    if defs is None or not queue_path.exists():
+        typer.echo(f"[error] 缺 node_defs.yaml 或 {queue_path}(先跑 verify-queue / qc-build)")
+        raise typer.Exit(1)
+    queue = load_queue(queue_path)
+    if queue.defs_sha256 != defs.sha256():
+        typer.echo("[error] node_defs 已改,队列作废;按§3.2 E 重新冻结后再建队列")
+        raise typer.Exit(1)
+    store = _verdict_store(task_dir)
+    todo = pending_items(queue, store.load(defs.sha256()))
+    nodes = {n.id: n for n in defs.nodes}
+    typer.echo(f"待核 {len(todo)} 条。输入 1=发生 2=没发生 3=无法判断 q=退出")
+    for index, item in enumerate(todo, 1):
+        _, messages, _ = load_trace(item.trace_path)
+        node = nodes[item.def_id]
+        typer.echo(f"\n[{index}/{len(todo)}]")
+        typer.echo(render_item(node, messages))
+        while True:
+            choice = typer.prompt("判定", default="").strip().lower()
+            if choice == "q":
+                typer.echo("已保存,下次继续。")
+                return
+            verdict = {"1": "occurred", "2": "not_occurred",
+                       "3": "undeterminable"}.get(choice)
+            if verdict is None:
+                continue
+            turns: list[int] = []
+            if verdict == "occurred":
+                raw = typer.prompt("证据轮号(空格分隔)", default="")
+                turns = [int(t) for t in raw.split() if t.isdigit()]
+            error = check_evidence(verdict, turns, node, messages)
+            if error:
+                typer.echo(f"  {error}")
+                continue
+            note = typer.prompt("备注(可空)", default="")
+            store.append(HumanVerdict(
+                trace_id=item.trace_id, def_id=item.def_id,
+                defs_sha256=defs.sha256(), verdict=verdict,
+                evidence_turns=turns, note=note))
+            break
+    typer.echo("本队列已核完。")
+
+
+def _labeler_for(cfg: dict, cache: bool):
+    from .coverage.node_labeler import NodeLabeler
+    from .execution.runtime import default_judge_cache_dir
+    step = _step_cfg(cfg, "node_labeler", fallback="judge")
+    return NodeLabeler(step["model"], temperature=step.get("temperature", 0.0),
+                       reasoning_effort=step.get("reasoning_effort"),
+                       api_base=step["api_base"], api_key=step["api_key"],
+                       cache_dir=(default_judge_cache_dir(_ROOT).parent / "node_labels"
+                                  if cache else None))
+
+
+def _qc_args(run: str, task: str):
+    from .coverage.node_labeler import load_node_definitions
+    run_dir = Path(run) if Path(run).is_dir() else _ROOT / "traces" / run
+    task_dir = _task_dir(task)
+    defs = load_node_definitions(task_dir / "node_defs.yaml")
+    if defs is None or not run_dir.exists():
+        typer.echo(f"[error] 缺 {task_dir / 'node_defs.yaml'} 或 run 目录 {run_dir}")
+        raise typer.Exit(1)
+    return run_dir, task_dir, defs
+
+
+@app.command("qc-build")
+def qc_build_cmd(run: str = typer.Option(..., help="run_id 或目录"),
+                 task: str = typer.Option(..., help="任务 id 或目录"),
+                 limit: int = typer.Option(20, help="来源对话上限"),
+                 force: bool = typer.Option(False, help="覆盖已有质控样本(慎用)")):
+    """§3.3 D:生成 I1 变体(删探针轮)与变体有效性核验队列 qc/qc_queue.json。"""
+    from .coverage.qc_run import build_qc
+    run_dir, task_dir, defs = _qc_args(run, task)
+    try:
+        queue = build_qc(run_dir, task_dir, defs, limit=limit, force=force)
+    except FileExistsError as exc:
+        typer.echo(f"[error] {exc}")
+        raise typer.Exit(1)
+    typer.echo(json.dumps(queue.counts, ensure_ascii=False))
+    typer.echo("下一步: verify-nodes --queue qc/qc_queue.json 核验变体;qc-label 标注")
+
+
+@app.command("qc-label")
+def qc_label_cmd(run: str = typer.Option(..., help="run_id 或目录"),
+                 task: str = typer.Option(..., help="任务 id 或目录"),
+                 config: str = typer.Option(None, help="models 配置 yaml"),
+                 limit: int = typer.Option(20, help="I0a / 声明对照的来源对话上限")):
+    """§3.3 D:标注 I1 变体,并绕缓存做 I0a 重跑与声明对照(真实/错误声明)。"""
+    from .coverage.qc_run import label_qc
+    run_dir, task_dir, defs = _qc_args(run, task)
+    cfg = _load_models_cfg(config)
+    stats = label_qc(run_dir, task_dir, defs, _labeler_for(cfg, cache=True),
+                     _labeler_for(cfg, cache=False), limit=limit)
+    typer.echo(json.dumps(stats, ensure_ascii=False))
+
+
+@app.command("qc-summary")
+def qc_summary_cmd(run: str = typer.Option(..., help="run_id 或目录"),
+                   task: str = typer.Option(..., help="任务 id 或目录"),
+                   limit: int = typer.Option(20, help="与 qc-label 一致"),
+                   out: str = typer.Option("", help="JSON 输出(默认 reports/qc_<run>.json)")):
+    """§3.3 D 汇总:I1 成对正确率、I0a 目标改变率(门槛)与声明对照(描述)。"""
+    from .coverage.qc_run import summarize_qc
+    run_dir, task_dir, defs = _qc_args(run, task)
+    summary = summarize_qc(run_dir, task_dir, defs,
+                           _verdict_store(task_dir).load(defs.sha256()), limit=limit)
+    i1, i0a = summary["i1"], summary["i0a"] or {}
+    typer.echo(f"I1: 有效 {i1['n_valid']} 正确率 {i1['rate']} → {i1['gate']}"
+               f"(待核/未标 {summary['i1_pending_items']})")
+    typer.echo(f"I0a: n={i0a.get('n')} 目标改变率 {i0a.get('rate')} → {i0a.get('gate')}")
+    typer.echo(f"声明对照: {summary['declaration_contrast']}")
+    out_path = Path(out) if out else _ROOT / "reports" / f"qc_{run_dir.name}.json"
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+    typer.echo(f"已写 {out_path}")
 
 
 @app.command("e4-pilot")
@@ -1081,6 +1297,8 @@ def e4_pilot_cmd(
         task: str = typer.Option("live_upgrade", help="任务 id 或目录"),
         labeler_validated: bool = typer.Option(
             False, help="标注器已过冻结检验集校验(否则判定标 provisional)"),
+        verified: bool = typer.Option(
+            False, help="附加 §3.3 核对后的汇总(需 verify_queue.json 与人工结论)"),
         out: str = typer.Option("", help="JSON 输出(默认 reports/e4pilot_<full>.json)")):
     """E4-pilot 汇总:剧本级声明召回率 + 聚类 bootstrap CI + 0.95 门槛判定。"""
     from .coverage.label_run import declared_nodes_by_persona
@@ -1104,6 +1322,22 @@ def e4_pilot_cmd(
         raise typer.Exit(1)
     summary = summarize_pilot(full_cases, cropped_cases, defs,
                               labeler_validated=labeler_validated)
+    if verified:
+        from .coverage.verification import load_queue
+        from .experiment.e4_pilot import summarize_verified
+        queue_path = _resolve(full) / "verify_queue.json"
+        if not queue_path.exists():
+            typer.echo(f"[error] 缺 {queue_path}(先跑 verify-queue)")
+            raise typer.Exit(1)
+        queue = load_queue(queue_path)
+        _, probe = _verify_entries(_resolve(full), task_dir, defs)
+        summary["verified"] = summarize_verified(
+            full_cases, defs, queue, _verdict_store(task_dir).load(defs.sha256()),
+            probe)
+        ver = summary["verified"]
+        typer.echo(f"核对后判定: {ver['decision']}(待核 {ver['pending_items']} 条)")
+        for flag in ver["flags"]:
+            typer.echo(f"  ! {flag}")
     rec = summary["full"]["recall"]
     fmt = lambda v: "NA" if v is None else f"{v:.3f}"  # noqa: E731
     typer.echo(f"完整配置 n={rec['n_cases']} 剧本={rec['n_scripts']} 召回="

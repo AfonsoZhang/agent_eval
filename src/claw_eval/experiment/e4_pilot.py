@@ -235,3 +235,162 @@ def load_pilot_cases(run_dir: str | Path,
             f"{run_dir} 有 {len(missing)} 通缺节点标注,先跑 label-nodes: "
             + ", ".join(missing[:5]))
     return cases
+
+
+# ================================================== §3.3 核对后的汇总 ==
+
+def _weighted_ratio_ci(rows: list[tuple[str, float, int]]) -> dict[str, Any]:
+    """rows = (cluster=trace_id, weight, y∈{0,1});加权比例 + 按对话聚类 bootstrap。"""
+    import random as _random
+    if not rows:
+        return {"point": None, "ci_low": None, "ci_high": None, "n": 0,
+                "degenerate": None}
+    clusters: dict[str, list[tuple[float, int]]] = {}
+    for cluster, w, y in rows:
+        clusters.setdefault(cluster, []).append((w, y))
+    keys = sorted(clusters)
+
+    def ratio(groups):
+        num = sum(w * y for g in groups for w, y in g)
+        den = sum(w for g in groups for w, _ in g)
+        return num / den if den else 0.0
+
+    point = ratio(clusters.values())
+    rng = _random.Random(BOOTSTRAP_SEED)
+    boot = sorted(ratio([clusters[keys[rng.randrange(len(keys))]] for _ in keys])
+                  for _ in range(BOOTSTRAP_SAMPLES))
+    lo = boot[int(0.025 * BOOTSTRAP_SAMPLES)]
+    hi = boot[min(BOOTSTRAP_SAMPLES - 1, int(0.975 * BOOTSTRAP_SAMPLES) - 1)]
+    degenerate = boot[0] == boot[-1]
+    if degenerate:
+        # 零宽区间不代表没有不确定性;退回未加权 Wilson(忽略聚类与权重)
+        n = len(rows)
+        lo, hi = wilson_interval(sum(y for _, _, y in rows), n)
+    return {"point": point, "ci_low": lo, "ci_high": hi, "n": len(rows),
+            "degenerate": degenerate}
+
+
+def summarize_verified(cases: list[PilotCase], defs: NodeDefinitions, queue,
+                       verdicts: dict, probe: dict[str, dict[str, list[int]]],
+                       threshold: float = THRESHOLD,
+                       precision_gate: float = 0.85,
+                       agree_error_gate: float = 0.10) -> dict[str, Any]:
+    """§3.3 B/C:用人工结论与探针真值修正召回率,并给出 R 的区间与门槛判定。
+
+    ``queue`` 为 VerifyQueue;``verdicts`` 为 (trace_id, def_id) → HumanVerdict
+    (已按 defs 哈希过滤);``probe`` 为 trace_id → 探针真值(def_id → 轮)。
+    """
+    from ..coverage.verification import primary_defs
+
+    by_flow = primary_defs(defs)
+    selected = {i.item_id: i for i in queue.items}
+    classes = {row["item_id"]: row["class"] for row in queue.population}
+
+    # --- 漏测判定精确率 p 与一致条目错误率 e ---------------------------------
+    miss_rows, agree_rows = [], []
+    undeterminable = {"miss": 0, "agree_sample": 0, "disagree": 0}
+    pending = 0
+    for item in queue.items:
+        v = verdicts.get((item.trace_id, item.def_id))
+        if v is None:
+            pending += 1
+            continue
+        if v.verdict == "undeterminable":
+            undeterminable[item.reason] = undeterminable.get(item.reason, 0) + 1
+            continue
+        if item.reason == "miss":
+            miss_rows.append((item.trace_id, item.weight,
+                              int(v.verdict == "not_occurred")))
+        elif item.reason == "agree_sample":
+            agree_rows.append((item.trace_id, item.weight,
+                               int(v.verdict == "not_occurred")))
+    precision = _weighted_ratio_ci(miss_rows)
+    n_agree = len(agree_rows)
+    errors = sum(y for _, _, y in agree_rows)
+    e_hat = errors / n_agree if n_agree else None
+    e_lo, e_hi = wilson_interval(errors, n_agree) if n_agree else (None, None)
+
+    # --- 每通召回率,按 (e, p) 参数化 -----------------------------------------
+    p_hat, p_lo, p_hi = precision["point"], precision["ci_low"], precision["ci_high"]
+    status_counts: dict[str, int] = {}
+
+    def case_parts(case: PilotCase) -> dict[str, float] | None:
+        parts = {"reached": 0, "missed": 0, "undet": 0,
+                 "agree_unverified": 0, "miss_unverified": 0, "total": 0}
+        for flow_node in sorted(set(case.declared)):
+            node = by_flow.get(flow_node)
+            if node is None:
+                continue
+            parts["total"] += 1
+            item_id = f"{case.trace_id}|{node.id}"
+            if node.id in probe.get(case.trace_id, {}):
+                key = "reached"
+            elif (case.trace_id, node.id) in verdicts:
+                verdict = verdicts[(case.trace_id, node.id)].verdict
+                key = {"occurred": "reached", "not_occurred": "missed",
+                       "undeterminable": "undet"}[verdict]
+            elif item_id in selected:
+                key = "pending"
+            else:
+                klass = classes.get(item_id)
+                key = {"agree": "agree_unverified", "miss": "miss_unverified"}.get(
+                    klass, "pending")
+            if key == "pending":
+                return None
+            parts[key] += 1
+            status_counts[key] = status_counts.get(key, 0) + 1
+        return parts if parts["total"] else None
+
+    parts_by_case = [(c, case_parts(c)) for c in cases]
+    complete = all(parts is not None for _, parts in parts_by_case)
+
+    def recall_at(e: float | None, p: float | None, undet_reached: bool):
+        by_script: dict[str, list[float]] = {}
+        hits_total = total = 0.0
+        for case, parts in parts_by_case:
+            if parts is None:
+                continue
+            hits = (parts["reached"]
+                    + (1 - (e or 0.0)) * parts["agree_unverified"]
+                    + (1 - (p if p is not None else 1.0)) * parts["miss_unverified"]
+                    + (parts["undet"] if undet_reached else 0))
+            by_script.setdefault(case.script_id, []).append(hits / parts["total"])
+            hits_total += hits
+            total += parts["total"]
+        return _interval(by_script, round(hits_total), int(total))
+
+    r_point = recall_at(e_hat, p_hat, undet_reached=False)
+    r_low = recall_at(e_hi, p_hi, undet_reached=False)
+    r_high = recall_at(e_lo, p_lo, undet_reached=True)
+    if not complete or pending:
+        decision = "incomplete"
+    else:
+        low_gate = gate(r_low["ci_low"], r_low["ci_high"], threshold)
+        high_gate = gate(r_high["ci_low"], r_high["ci_high"], threshold)
+        decision = low_gate if low_gate == high_gate else "uncertain"
+
+    flags = []
+    if p_hat is not None and p_hat < precision_gate:
+        flags.append(f"漏测判定精确率 {p_hat:.3f} < {precision_gate}:先修节点定义或"
+                     "标注器,本数据集改作开发集(§3.3 B)")
+    if e_hat is not None and e_hat > agree_error_gate:
+        flags.append(f"一致条目错误率 {e_hat:.3f} > {agree_error_gate}:一致条目改为"
+                     "全量核对(§3.3 C)")
+    if not defs.probes_confirmed:
+        flags.append("探针话术未经人工确认(probes_confirmed=false)")
+    if defs.status != "frozen":
+        flags.append("node_defs 未冻结")
+    return {
+        "decision": decision,
+        "pending_items": pending,
+        "queue_counts": queue.counts,
+        "miss_precision": precision,
+        "agree_error": {"point": e_hat, "ci_low": e_lo, "ci_high": e_hi,
+                        "n": n_agree},
+        "undeterminable": undeterminable,
+        "recall_point": r_point,
+        "recall_low": r_low,
+        "recall_high": r_high,
+        "resolution_counts": status_counts,
+        "flags": flags,
+    }

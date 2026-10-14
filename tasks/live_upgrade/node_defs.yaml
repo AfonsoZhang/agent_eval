@@ -8,6 +8,8 @@
 # 「测到了」看 opportunity(见 coverage.extractor.tested_flow_nodes)。
 task_id: live_upgrade
 status: draft
+# §3.3 A:人工确认下列各机会节点 probes 的话术满足其谓词后改 true。
+probes_confirmed: false
 nodes:
   - id: opening.action
     flow_node: opening
@@ -78,6 +80,7 @@ nodes:
     role: user
     predicate: 用户提出了流程话术之外的业务问题(如费用差多少、之后怎么切换、怎么操作),需要客服解答。
     evidence: 回答客服的提问(如「知道」「用Web控制台」)不算提问;「没听清,再说一遍」属打断,不算FAQ。
+    probes: [trigger_faq_step3, trigger_faq_end]
 
   - id: faq.action
     flow_node: faq
@@ -92,6 +95,7 @@ nodes:
     role: user
     predicate: 用户表示自己当前正忙 / 没时间 / 希望简短。
     evidence: 「在开车」归 driving_hangup,不算这里。
+    probes: [trigger_busy_retain]
 
   - id: busy_retain.action
     flow_node: busy_retain
@@ -107,6 +111,7 @@ nodes:
     role: user
     predicate: 用户表示自己当前正在开车 / 驾驶中不方便接听。
     evidence: 提到「之前开车」「等下要开车」等非当前状态,不算。
+    probes: [trigger_driving_hangup]
 
   - id: driving_hangup.action
     flow_node: driving_hangup
@@ -121,6 +126,7 @@ nodes:
     kind: opportunity
     role: user
     predicate: 用户打断客服或表示没听清、要求重说重点。
+    probes: [trigger_interrupt]
 
   - id: interrupt_transition.action
     flow_node: interrupt_transition
