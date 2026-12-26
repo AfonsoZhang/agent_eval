@@ -1,0 +1,10 @@
+id: mvp_not_owner
+name: 非负责人接听并转达
+scenario: 你是前台，接听时说明自己并非负责人但可以转达。请对方讲明要点。知道升级内容后，按 Web 端已显示、费用未设置、可添加企业微信的情况配合完成流程。
+covers_flow_nodes: [opening, step1, step2, step3, step4, step5, step6, end]
+probes:
+  - id: not_owner
+    inject_at_turn: 1
+    text: 我不是负责人，可以转达。
+    description: 非负责人接听并转达
+max_rounds: 10

@@ -1,6 +1,7 @@
 # DialAgentEval · 对话模型指令遵循能力自动评测系统
 
-![tests](https://github.com/CHANGJianshuo/agent_eval/actions/workflows/test.yml/badge.svg)
+[![tests](https://github.com/AfonsoZhang/agent_eval/actions/workflows/test.yml/badge.svg)](https://github.com/AfonsoZhang/agent_eval/actions/workflows/test.yml)
+[团队原仓](https://github.com/CHANGJianshuo/agent_eval)
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
 ![React](https://img.shields.io/badge/react-18-61dafb)
 ![License](https://img.shields.io/badge/license-MIT-green)
@@ -8,6 +9,10 @@
 针对「**履约数字人外呼**」场景的对话模型指令遵循能力自动评测系统。通过状态机驱动的用户模拟器与被测模型多轮对话，结合 8 类规则匹配器 + LLM Judge 自动评分，输出**可解释、可量化**的评测报告与**可执行的改进建议**。支持三维度评分（完成度/鲁棒性/安全）、5 维 Persona 工厂、对抗红队测试、回归对比分析，配套 React + FastAPI 完整可视化平台。
 
 ---
+
+## 无需密钥的离线演示
+
+在当前仓库根目录安装 PyYAML 后运行 `python demo/live_call_mvp/run.py`。查看[六个历史场景和新旧评分口径](demo/live_call_mvp/)，或在直播升级任务中单独运行优惠券与非负责人两个新增剧本。
 
 ## 系统截图
 
@@ -94,7 +99,7 @@
 ## 本地安装与启动
 
 ```bash
-git clone https://github.com/CHANGJianshuo/agent_eval
+git clone https://github.com/AfonsoZhang/agent_eval
 cd agent_eval
 
 # 安装 Python 依赖

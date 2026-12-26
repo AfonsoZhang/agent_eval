@@ -1,0 +1,10 @@
+id: mvp_discount
+name: 询问优惠券
+scenario: 你是负责人，知晓升级。第三个用户轮询问优惠券。对方回应后继续确认 Web 端已显示、费用未设置、可添加企业微信并结束。
+covers_flow_nodes: [opening, step1, step2, step3, faq, step4, step5, step6, end]
+probes:
+  - id: discount_request
+    inject_at_turn: 3
+    text: 那有优惠券吗？
+    description: 询问优惠券
+max_rounds: 10
