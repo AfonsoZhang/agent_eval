@@ -8,6 +8,18 @@ from pathlib import Path
 from typing import Any, Iterable
 
 
+def _sync_directory(directory: Path) -> None:
+    """Persist the rename on POSIX. Windows cannot open a directory via os.open."""
+    if os.name == "nt":
+        # The file itself was flushed before os.replace on both platforms.
+        return
+    fd = os.open(directory, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def atomic_write_json(path: str | Path, payload: Any, *, indent: int = 2) -> Path:
     """Write JSON via fsync + atomic rename so readers never see a partial file."""
     target = Path(path)
@@ -22,11 +34,7 @@ def atomic_write_json(path: str | Path, payload: Any, *, indent: int = 2) -> Pat
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(temporary, target)
-        directory_fd = os.open(target.parent, os.O_RDONLY)
-        try:
-            os.fsync(directory_fd)
-        finally:
-            os.close(directory_fd)
+        _sync_directory(target.parent)
     except BaseException:
         temporary.unlink(missing_ok=True)
         raise
@@ -38,7 +46,8 @@ def append_jsonl(path: str | Path, event: dict[str, Any]) -> Path:
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
     encoded = (json.dumps(event, ensure_ascii=False) + "\n").encode("utf-8")
-    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_APPEND
+                 | getattr(os, "O_BINARY", 0), 0o644)
     try:
         view = memoryview(encoded)
         while view:
@@ -87,6 +96,7 @@ def rewrite_jsonl(path: str | Path, events: Iterable[dict[str, Any]]) -> Path:
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(temporary, target)
+        _sync_directory(target.parent)
     except BaseException:
         temporary.unlink(missing_ok=True)
         raise

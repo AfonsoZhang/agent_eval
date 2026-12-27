@@ -33,7 +33,7 @@ def candidate_coverage_atoms(script: PersonaScript) -> set[str]:
 
 def load_coverage_inputs(task_dir: Path, rubrics: list[Any]
                          ) -> tuple[list[PersonaScript], CoverageCatalog]:
-    scripts = [PersonaScript.model_validate(yaml.safe_load(path.read_text()))
+    scripts = [PersonaScript.model_validate(yaml.safe_load(path.read_text(encoding="utf-8")))
                for path in sorted((task_dir / "personas").glob("*.yaml"))]
     return scripts, build_catalog(load_flow(task_dir / "flow.yaml"), rubrics, scripts)
 

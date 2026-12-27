@@ -7,10 +7,17 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
+    env:
+      PYTHONUTF8: "1"
+      LITELLM_LOCAL_MODEL_COST_MAP: "True"
     strategy:
       matrix:
         python-version: ['3.10', '3.11', '3.12']
+        os: [ubuntu-latest]
+        include:
+          - os: windows-latest
+            python-version: '3.12'
       fail-fast: false
 
     steps:
@@ -31,7 +38,7 @@ jobs:
         run: pytest -q
 
       - name: Smoke check CLI loads
-        run: PYTHONPATH=src python3 -m claw_eval.cli --help
+        run: python -m claw_eval.cli --help
 
   frontend:
     runs-on: ubuntu-latest
